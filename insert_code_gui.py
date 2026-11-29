@@ -92,6 +92,34 @@ EXT_LANG = {
 }
 
 
+class Tooltip:
+    """Small hover help for a widget."""
+
+    def __init__(self, widget, text):
+        self.widget = widget
+        self.text = text
+        self.window = None
+        widget.bind("<Enter>", self.show)
+        widget.bind("<Leave>", self.hide)
+
+    def show(self, event=None):
+        if self.window is not None:
+            return
+        self.window = tk.Toplevel(self.widget)
+        self.window.wm_overrideredirect(True)
+        x = getattr(event, "x_root", self.widget.winfo_rootx()) + 16
+        y = getattr(event, "y_root", self.widget.winfo_rooty()) + 18
+        self.window.wm_geometry("+%d+%d" % (x, y))
+        tk.Label(self.window, text=self.text, justify="left",
+                 background="#ffffe0", relief="solid", borderwidth=1,
+                 font=("TkDefaultFont", 9), padx=5, pady=3).pack()
+
+    def hide(self, event=None):
+        if self.window is not None:
+            self.window.destroy()
+            self.window = None
+
+
 class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
     def __init__(self):
         super().__init__()
@@ -112,6 +140,8 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         self.folded_rows = {}         # display line -> first index of folded block
         self.expanded_blocks = set()  # blocks forced open while folding is on
         self.history = []             # snapshots for Undo
+        self.redo_stack = []          # snapshots for Redo
+        self.tooltips = {}            # widget -> help text
         self._settings_ready = False
         self._syntax_after = None
 
@@ -172,6 +202,11 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
             except Exception:
                 pass
 
+    def _tip(self, widget, text):
+        self.tooltips[widget] = text
+        Tooltip(widget, text)
+        return widget
+
     def _focus_search(self):
         if getattr(self, "search_entry", None) is not None:
             self.search_entry.focus_set()
@@ -230,26 +265,35 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         self.lang_var = tk.StringVar(value="python")
         ttk.Combobox(bar, textvariable=self.lang_var, values=LANGUAGES,
                      width=11, state="readonly").pack(side="left", padx=(4, 8))
-        ttk.Button(bar, text="Load file…", command=self.load_code_file).pack(side="left")
-        ttk.Button(bar, text="Clear", command=self.clear_code).pack(side="left", padx=6)
-        self.code_source = tk.StringVar(value="Source: nothing yet — paste below or load a file")
-        ttk.Label(bar, textvariable=self.code_source, foreground="#666666").pack(side="left")
-        self.syntax_var = tk.StringVar(value="Syntax: empty")
-        self.syntax_label = ttk.Label(bar, textvariable=self.syntax_var)
-        self.syntax_label.pack(side="right")
+        self._tip(ttk.Button(bar, text="Load file…", command=self.load_code_file),
+                  "Load a source file into the code box; language is detected from its extension"
+                  ).pack(side="left")
+        self._tip(ttk.Button(bar, text="Clear", command=self.clear_code),
+                  "Empty the code box").pack(side="left", padx=6)
 
         wrap = ttk.Frame(f)
         wrap.pack(fill="both", expand=True)
         self.code_text = tk.Text(wrap, wrap="none", font=(default_font(), 10),
-                                 undo=True, height=12, padx=8, pady=6)
+                                 undo=True, height=8, padx=8, pady=6)
         sb = ttk.Scrollbar(wrap, orient="vertical", command=self.code_text.yview)
         self.code_text.configure(yscrollcommand=sb.set)
         self.code_text.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
         self.code_text.bind("<KeyRelease>", self._on_code_edited)
 
+        info = ttk.Frame(f)
+        info.pack(fill="x", pady=(6, 0))
+        self.code_source = tk.StringVar(value="Source: none")
+        self.syntax_var = tk.StringVar(value="Syntax: empty")
+        self._tip(ttk.Label(info, textvariable=self.code_source, foreground="#666666"),
+                  "Where the code in the box came from").pack(side="left")
+        self.syntax_label = ttk.Label(info, textvariable=self.syntax_var)
+        self._tip(self.syntax_label,
+                  "Python syntax is checked live; other languages are not checked"
+                  ).pack(side="right")
+
     def _build_preview_frame(self, parent):
-        f = ttk.LabelFrame(parent, text=" 3 · Insertion point — click a line; code goes AFTER it ",
+        f = ttk.LabelFrame(parent, text=" 3 · Insertion point — click a paragraph ",
                            padding=6)
         f.pack(fill="both", expand=True)
 
@@ -259,36 +303,66 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         self.search_var = tk.StringVar()
         self.search_var.trace_add("write", lambda *_: self.refresh_matches())
         self.search_entry = ttk.Entry(bar, textvariable=self.search_var, width=28)
-        entry = self.search_entry
-        entry.pack(side="left", padx=(4, 4))
-        entry.bind("<Return>", lambda *_: self.find_next(1))
-        ttk.Button(bar, text="◀", width=3, command=lambda: self.find_next(-1)).pack(side="left")
-        ttk.Button(bar, text="▶", width=3, command=lambda: self.find_next(1)).pack(side="left")
+        self._tip(self.search_entry,
+                  "Search paragraph text or type a paragraph number").pack(
+                      side="left", padx=(4, 4))
+        self.search_entry.bind("<Return>", lambda *_: self.find_next(1))
+        self._tip(ttk.Button(bar, text="◀", width=3,
+                             command=lambda: self.find_next(-1)),
+                  "Previous match (or press Enter in Find for next)"
+                  ).pack(side="left")
+        self._tip(ttk.Button(bar, text="▶", width=3,
+                             command=lambda: self.find_next(1)),
+                  "Next match").pack(side="left")
+
+        controls = ttk.Frame(f)
+        controls.pack(fill="x", pady=(0, 6))
+        ttk.Label(controls, text="Insert:").pack(side="left")
+        self.place_var = tk.StringVar(value="after")
+        self._tip(ttk.Combobox(controls, textvariable=self.place_var,
+                               values=("after", "before"), width=8, state="readonly"),
+                  "Insert new content after or before the clicked paragraph"
+                  ).pack(side="left", padx=(4, 10))
         self.fold_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(bar, text="Fold code", variable=self.fold_var,
-                        command=self._on_fold_changed).pack(side="right", padx=(0, 8))
+        self._tip(ttk.Checkbutton(controls, text="Fold code blocks",
+                                  variable=self.fold_var,
+                                  command=self._on_fold_changed),
+                  "Collapse inserted code blocks in this preview only"
+                  ).pack(side="left", padx=(0, 10))
         self.skip_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(bar, text="Hide blank", variable=self.skip_var,
-                        command=self.rebuild_preview).pack(side="right")
+        self._tip(ttk.Checkbutton(controls, text="Hide blanks",
+                                  variable=self.skip_var,
+                                  command=self.rebuild_preview),
+                  "Hide empty paragraphs in this preview only"
+                  ).pack(side="left")
+
         options = ttk.Frame(f)
         options.pack(fill="x", pady=(0, 6))
-        ttk.Button(options, text="Edit block", command=self.edit_code_block
-                   ).pack(side="left")
-        ttk.Button(options, text="Match prev",
-                   command=self.match_previous_heading).pack(side="left", padx=4)
-        ttk.Button(options, text="Fix heads",
-                   command=self.fix_heading_lists).pack(side="left", padx=4)
-        ttk.Button(options, text="Copy style",
-                   command=self.copy_style_to_selected).pack(side="left", padx=4)
-        ttk.Button(options, text="Backups…",
-                   command=self.open_backups).pack(side="left", padx=4)
-        ttk.Button(options, text="Cell…",
-                   command=self.open_table_cell).pack(side="left", padx=4)
+        self._tip(ttk.Button(options, text="Edit code block",
+                             command=self.edit_code_block),
+                  "Load the clicked code block into the editor; Insert code then replaces it"
+                  ).pack(side="left")
+        self._tip(ttk.Button(options, text="Match heading",
+                             command=self.match_previous_heading),
+                  "Connect the selected heading to the previous heading's list"
+                  ).pack(side="left", padx=4)
+        self._tip(ttk.Button(options, text="Fix headings",
+                             command=self.fix_heading_lists),
+                  "Unify every heading style onto one numbering list"
+                  ).pack(side="left", padx=4)
+        self._tip(ttk.Button(options, text="Copy style",
+                             command=self.copy_style_to_selected),
+                  "Apply the selected paragraph's style to Ctrl+click selections"
+                  ).pack(side="left", padx=4)
+        self._tip(ttk.Button(options, text="Table cell…",
+                             command=self.open_table_cell),
+                  "Edit or insert code next to a paragraph inside a table"
+                  ).pack(side="left", padx=4)
 
         wrap = ttk.Frame(f)
         wrap.pack(fill="both", expand=True)
         self.preview = tk.Text(wrap, wrap="word", font=("TkDefaultFont", 9),
-                               height=12, padx=6, pady=4, cursor="hand2")
+                               height=8, padx=6, pady=4, cursor="hand2")
         sb = ttk.Scrollbar(wrap, orient="vertical", command=self.preview.yview)
         self.preview.configure(yscrollcommand=sb.set)
         self.preview.pack(side="left", fill="both", expand=True)
@@ -367,17 +441,40 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
     def _build_bottom(self):
         f = ttk.Frame(self, padding=(12, 4, 12, 6))
         f.pack(side="bottom", fill="x")
-        ttk.Button(f, text="Preview colors", command=self.preview_colors).pack(side="left")
-        ttk.Button(f, text="Insert code", command=self.insert).pack(side="left", padx=8)
-        ttk.Button(f, text="Structured text…", command=self.open_structured).pack(side="left")
-        ttk.Button(f, text="Refresh", command=self.reload_document).pack(side="left")
-        ttk.Button(f, text="Undo", command=self.undo).pack(side="left", padx=6)
-        ttk.Button(f, text="Restore .bak", command=self.restore_backup).pack(side="left")
-        ttk.Button(f, text="Save", command=self.save).pack(side="left", padx=6)
-        ttk.Button(f, text="Save As…", command=self.save_as).pack(side="left")
-        ttk.Button(f, text="Replace…", command=self.open_replace).pack(side="left", padx=6)
-        ttk.Button(f, text="Page preview", command=self.open_page_preview).pack(side="left")
-        ttk.Button(f, text="Quit", command=self.destroy).pack(side="left", padx=8)
+        self._tip(ttk.Button(f, text="Insert code", command=self.insert),
+                  "Insert the code box at the chosen paragraph (before or after)"
+                  ).pack(side="left")
+        self._tip(ttk.Button(f, text="Structured text…",
+                             command=self.open_structured),
+                  "Add headings and numbered lists, or edit the selected paragraph"
+                  ).pack(side="left", padx=6)
+        self._tip(ttk.Button(f, text="Save", command=self.save),
+                  "Save the current result to its output path (Ctrl+S)"
+                  ).pack(side="left")
+        self._tip(ttk.Button(f, text="Save As…", command=self.save_as),
+                  "Save a copy of the current document to a new file (Ctrl+Shift+S)"
+                  ).pack(side="left", padx=6)
+
+        self.more_menu = tk.Menu(self, tearoff=0)
+        for label, command in (
+                ("Preview colors", self.preview_colors),
+                ("Refresh", self.reload_document),
+                ("Undo", self.undo),
+                ("Redo", self.redo),
+                ("Restore .bak", self.restore_backup),
+                ("Replace…", self.open_replace),
+                ("Open result", self.open_result_action),
+                ("Page preview", self.open_page_preview),
+                ("Help / shortcuts", self.show_help),
+        ):
+            self.more_menu.add_command(label=label, command=command)
+        self._tip(ttk.Menubutton(f, text="More…", menu=self.more_menu),
+                  "More actions: Preview colors, Refresh, Undo/Redo, Open the result, "
+                  "Restore, Replace, Page preview, Help"
+                  ).pack(side="left")
+        self._tip(ttk.Button(f, text="Quit", command=self.destroy),
+                  "Close the tool").pack(side="left", padx=6)
+
         self.status = tk.StringVar(value="Ready — choose a document and paste or load some code.")
         ttk.Label(f, textvariable=self.status, anchor="w", relief="sunken", padding=4
                   ).pack(side="right", fill="x", expand=True)
@@ -544,6 +641,7 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         except Exception:
             return
         self.history.append((path, description))
+        self.redo_stack.clear()
 
     def undo(self):
         """Restore the most recent pre-change snapshot."""
@@ -553,12 +651,72 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         path, description = self.history.pop()
         target = self.last_output or self.doc_var.get().strip()
         try:
+            redo_path = engine.create_backup(target, "before-redo")
+            self.redo_stack.append((redo_path, "redo point"))
             engine.copy_document(path, target)
         except Exception as exc:
             messagebox.showerror("Undo", str(exc))
             return
         self.refresh()
         self.status.set("Undid: " + description)
+
+    def redo(self):
+        """Re-apply the most recent undone change."""
+        if not self.redo_stack:
+            messagebox.showwarning("Redo", "Nothing to redo.")
+            return
+        path, _ = self.redo_stack.pop()
+        target = self.last_output or self.doc_var.get().strip()
+        try:
+            snapshot = engine.create_backup(target, "before-redo-restore")
+            self.history.append((snapshot, "before redo"))
+            engine.copy_document(path, target)
+        except Exception as exc:
+            messagebox.showerror("Redo", str(exc))
+            return
+        self.refresh()
+        self.status.set("Redone last change")
+
+    def open_result_action(self):
+        """Open the last written document in the OS default application."""
+        target = self.last_output or self.doc_var.get().strip()
+        if not target or not os.path.isfile(target):
+            messagebox.showwarning("Open result", "No saved document to open.")
+            return
+        try:
+            engine.open_document(target)
+        except Exception as exc:
+            messagebox.showerror("Open result", str(exc))
+            return
+        self.status.set("Opened " + os.path.basename(target))
+
+    def show_help(self):
+        """One-page help for buttons, badges and shortcuts."""
+        top = tk.Toplevel(self)
+        top.title("Help — buttons and shortcuts")
+        top.geometry("560x420")
+        text = (
+            "Insertion point\n"
+            "  Click a paragraph in the preview. New content goes after it by\n"
+            "  default; choose 'before' in the Insert dropdown if needed.\n\n"
+            "Headings\n"
+            "  [H4 · N7] = Heading 4 on numbering list 7. Same colour and N\n"
+            "  means the headings share one list. Use Match heading or Fix headings.\n\n"
+            "Keyboard\n"
+            "  Ctrl+S  Save        Ctrl+Shift+S  Save As\n"
+            "  Ctrl+R  Refresh      Ctrl+F  Find\n\n"
+            "Buttons\n"
+            "  Insert code       add highlighted code at the chosen location\n"
+            "  Structured text   add headings/lists or edit the selected paragraph\n"
+            "  More…             preview colours, undo/redo, open result, help\n\n"
+            "Everything is written atomically; backups are kept in backups/."
+        )
+        widget = tk.Text(top, wrap="word", padx=12, pady=12,
+                         font=("TkDefaultFont", 10))
+        widget.insert("1.0", text)
+        widget.configure(state="disabled")
+        widget.pack(fill="both", expand=True)
+        ttk.Button(top, text="Close", command=top.destroy).pack(pady=8)
 
     def restore_backup(self):
         """Replace the current document with its .bak copy."""
@@ -638,12 +796,12 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
 
     def clear_code(self):
         self.code_text.delete("1.0", "end")
-        self.code_source.set("Source: nothing yet — paste below or load a file")
+        self.code_source.set("Source: none")
         self._schedule_syntax_check()
 
     def _on_code_edited(self, event=None):
         if self.code_source.get().startswith("Source: nothing"):
-            self.code_source.set("Source: pasted/edited here")
+            self.code_source.set("Source: pasted here")
         self._schedule_syntax_check()
 
     def _schedule_syntax_check(self):
@@ -1167,7 +1325,8 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
                 count, backup_path = engine.insert_code(
                     doc, code, inserted_at, out=out, theme=theme,
                     font=font_name, size=size, fill=fill,
-                    backup=self.backup_var.get(), language=self.lang_var.get())
+                    backup=self.backup_var.get(), language=self.lang_var.get(),
+                    position=self.place_var.get())
         except Exception as exc:
             messagebox.showerror("Insert failed", str(exc))
             return
@@ -1419,7 +1578,8 @@ class StructuredDialog(tk.Toplevel):
                     backup=self.parent_app.backup_var.get(),
                     font=self.font_var.get().strip() or default_font(),
                     size=int(self.size_var.get()) * 2,
-                    bold_headings=self.bold_var.get(), color=color)
+                    bold_headings=self.bold_var.get(), color=color,
+                    position=self.parent_app.place_var.get())
                 summary = "Inserted %d structured paragraph(s)" % count
         except Exception as exc:
             messagebox.showerror("Structured text", str(exc))

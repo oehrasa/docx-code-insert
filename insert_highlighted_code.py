@@ -370,6 +370,21 @@ def copy_document(source, dest):
     return True
 
 
+def open_document(path):
+    """Open a document in the OS default application."""
+    path = os.fspath(path)
+    if not os.path.isfile(path):
+        raise FileNotFoundError(path)
+    system = platform.system()
+    if system == "Windows":
+        os.startfile(path)  # noqa: S606
+    elif system == "Darwin":
+        subprocess.Popen(["open", path])
+    else:
+        subprocess.Popen(["xdg-open", path])
+    return path
+
+
 def save_current(path):
     """Atomically re-save the current document to its own path."""
     infos, data = load(path)
@@ -613,15 +628,17 @@ def describe_body(path):
     return rows
 
 
-def _insert_code_lines(body, after_index, lines, colors, font, size, fill, indent):
-    for offset, line in enumerate(lines, start=1):
-        body.insert(after_index + offset,
+def _insert_code_lines(body, index, lines, colors, font, size, fill, indent,
+                       position="after"):
+    start = index + 1 if position == "after" else index
+    for offset, line in enumerate(lines):
+        body.insert(start + offset,
                     make_paragraph(line, colors, font, size, fill, indent))
 
 
 def insert_code(docx_path, code, after_index, out=None, theme="Editor (Geany-like)",
                 font="Consolas", size=20, fill="F7F7F7", indent=360, backup=True,
-                language="python"):
+                language="python", position="after"):
     """Insert highlighted code after a body index. Returns (line_count, backup_path).
 
     The document is parsed and validated before anything is written, and the new
@@ -639,7 +656,8 @@ def insert_code(docx_path, code, after_index, out=None, theme="Editor (Geany-lik
         raise IndexError("index %d out of range" % after_index)
 
     lines = tokenize_lines(code, language)
-    _insert_code_lines(body, after_index, lines, colors, font, size, fill, indent)
+    _insert_code_lines(body, after_index, lines, colors, font, size, fill, indent,
+                       position)
 
     data["word/document.xml"] = etree.tostring(
         root, xml_declaration=True, encoding="UTF-8", standalone=True)
@@ -687,7 +705,8 @@ def replace_code_block(docx_path, start, count, code, out=None,
 
 
 def insert_structured(docx_path, after_index, blocks, out=None, backup=True,
-                      font=None, size=20, bold_headings=True, color=None):
+                      font=None, size=20, bold_headings=True, color=None,
+                      position="after"):
     """Insert headings/list items. Returns (block_count, backup_path).
 
     Each block is a dict: text, style (None or a styleId), numbering
@@ -725,7 +744,8 @@ def insert_structured(docx_path, after_index, blocks, out=None, backup=True,
         bold = bool(bold_headings and style and style.startswith("Heading"))
         block_font = block.get("font") or font
         block_size = int(block.get("size") or size)
-        body.insert(after_index + offset,
+        at = after_index + offset if position == "after" else after_index + offset - 1
+        body.insert(at,
                     structured_paragraph(block.get("text", ""), style, num_id,
                                          level, block_font, block_size, bold, color))
 

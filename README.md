@@ -23,17 +23,19 @@ and keep every change recoverable. Built for lab reports edited in LibreOffice.
 ## Features
 
 - Paste code into a text box, or load/drop a file; 16 programming languages supported
-- Syntax-highlight, editable code blocks, click a block in the preview to edit it
+- Syntax-highlighted, editable code blocks; click a block in the preview to edit it
+- Insert before or after the clicked paragraph
 - Fold code blocks in the preview; click a folded block to expand
 - Plain-text document preview with search, paragraph numbers and click-to-select
 - Headings shown with their numbering ID and colour: same colour = same list
 - Fix headings, match previous heading, or copy one paragraph's style to many
 - Structured-text dialog: mix headings, A/B/C lists and bullets in one insertion
 - Find/replace text across the document, including phrases split across coloured runs
-- Table-cell paragraphs can be edited or receive code via **Cell…**
-- Ctrl+S save, Ctrl+Shift+S save as, Ctrl+R refresh, Ctrl+F find obviously
+- Table-cell paragraphs can be edited or receive code via **Table cell…**
+- Ctrl+S save, Ctrl+Shift+S save as, Ctrl+R refresh, Ctrl+F find
+- Undo/Redo, Open result, Help popup and tooltips on every control
 - Opt-in page preview rendered through headless LibreOffice
-- Timestamped backups are kept; Undo and Restore are always available
+- Timestamped backups are kept; Undo, Redo and Restore are always available
 - Style presets can be exported/imported as JSON
 - CLI shares the same engine, including safe writes and backups
 
@@ -81,14 +83,20 @@ for headings and lists, **Save** / **Save As…** to write the result.
   code box. Language is detected from the file extension.
 - **Live syntax check:** the code box shows `Syntax: OK` or an error line;
   invalid Python asks for confirmation before inserting.
-- **Edit a code block:** click a line inside it → **Edit block** → edit the text
-  → **Insert code** replaces that block instead of inserting a new one.
+- **Insert before/after:** choose `after` or `before` in the **Insert** dropdown
+  next to the preview; it applies to code and structured text.
+- **Edit a code block:** click a line inside it → **Edit code block** → edit the
+  text → **Insert code** replaces that block instead of inserting a new one.
 - **Structured text:** each row is one paragraph. Set Text, Style, Numbering and
   Level, then **Apply**. Save from the main window, not the dialog.
+- **More… menu:** Preview colors, Refresh, Undo/Redo, Restore, Replace, Open
+  result, Page preview and Help. The bottom bar keeps only primary actions.
+- **Tooltips / Help:** hover a control for a short explanation, or open
+  **More… → Help / shortcuts** for the full list.
 - **Presets:** **Export preset** / **Import preset** save and load theme, font,
   language, size, background and backup mode as JSON.
-- **Table cells:** **Cell…** lists every paragraph inside tables; insert code
-  after it or replace its text.
+- **Table cells:** **Table cell…** lists every paragraph inside tables; insert
+  code after it or replace its text.
 - **Page preview:** needs LibreOffice installed. The button renders the current
   document to PDF with a private profile and shows the pages; nothing is rendered
   until you click it.
@@ -100,24 +108,25 @@ for headings and lists, **Save** / **Save As…** to write the result.
 
 1. Load the report with **Browse…** or drag the `.docx` onto the window. The
    preview lists every paragraph with an index.
-2. Click the paragraph that should come **before** the new content.
+2. Click the paragraph next to the new content and choose `after` or `before`
+   in the **Insert** dropdown.
 3. Paste your code, or load a file, pick the language, then click **Insert code**.
-   The new block is highlighted and folded if **Fold code** is enabled.
-4. To change it later, click a line inside the block → **Edit block** → edit the
-   text → **Insert code**. That replaces the block instead of adding another.
+   The new block is highlighted and folded if **Fold code blocks** is enabled.
+4. To change it later, click a line inside the block → **Edit code block** → edit
+   the text → **Insert code**. That replaces the block instead of adding another.
 5. For a heading followed by a numbered list, open **Structured text…**. Each row
    is one paragraph. For example: a `Heading4` row with `None`, then a `Normal`
    row with `A) B) C)`, then another with `Continue previous`. A/B/C is only an
    example — decimal, lower-letter, Roman and bullet formats are also available.
    Click **Apply**, then save from the main window.
 6. If a heading sequence looks wrong, see **Headings and lists** below. Use
-   **Refresh** after editing the file in LibreOffice, and **Undo** / **Restore .bak**
-   if a change goes wrong.
+   **More… → Refresh** after editing the file in LibreOffice, and **Undo** / **Redo**
+   / **Restore .bak** if a change goes wrong. **Open result** launches the file.
 
 ### Troubleshooting
 
-- A list shows `B, B, C` → headings use different numbering IDs → **Fix heads**.
-- A code block cannot be edited → click a line inside it before **Edit block**.
+- A list shows `B, B, C` → headings use different numbering IDs → **Fix headings**.
+- A code block cannot be edited → click a line inside it before **Edit code block**.
 - Page preview fails → LibreOffice is not installed or not detected.
 - Inserted text is not highlighted → check the **Language** dropdown.
 
@@ -127,8 +136,8 @@ Each heading in the preview shows `[H4 · N7]`: `H4` is the style level, `N7` is
 the numbering instance. Headings with the same N and colour share a list;
 different N values mean they look alike but are not connected.
 
-- **Match prev** connects the selected heading to the previous one.
-- **Fix heads** unifies every heading style onto one list.
+- **Match heading** connects the selected heading to the previous one.
+- **Fix headings** unifies every heading style onto one list.
 - **Copy style** copies the active paragraph's style to Ctrl+click selections.
 
 Heading font and size come from the document's Heading style by default;
