@@ -9,21 +9,24 @@ CLI usage:
   python3 insert_highlighted_code.py report.docx snippet.py --after-text "Introduction"
   python3 insert_highlighted_code.py report.docx snippet.py --after-index 12 --no-backup
 
-Dependencies: pip install lxml pygments
+Dependencies: pip install lxml pygments PyMuPDF
 """
 import argparse
 import copy
 import datetime
-import re
 import os
+import pathlib
+import platform
+import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import zipfile
 
 from lxml import etree
 from pygments import lex
-from pygments.lexers import PythonLexer
+from pygments.lexers import PythonLexer, get_lexer_by_name
 from pygments.token import Token
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -139,10 +142,14 @@ def make_paragraph(tokens, colors=None, font="Consolas", size=20,
     return p
 
 
-def tokenize_lines(code):
+def tokenize_lines(code, language="python"):
     """Split highlighted code into lines of (text, token_type) pairs."""
+    try:
+        lexer = get_lexer_by_name(language) if language and language != "python" else PythonLexer()
+    except Exception:
+        lexer = PythonLexer()
     lines = [[]]
-    for ttype, value in lex(code, PythonLexer()):
+    for ttype, value in lex(code, lexer):
         for i, part in enumerate(value.split("\n")):
             if i:
                 lines.append([])
@@ -572,7 +579,8 @@ def _insert_code_lines(body, after_index, lines, colors, font, size, fill, inden
 
 
 def insert_code(docx_path, code, after_index, out=None, theme="Editor (Geany-like)",
-                font="Consolas", size=20, fill="F7F7F7", indent=360, backup=True):
+                font="Consolas", size=20, fill="F7F7F7", indent=360, backup=True,
+                language="python"):
     """Insert highlighted code after a body index. Returns (line_count, backup_path).
 
     The document is parsed and validated before anything is written, and the new
@@ -589,7 +597,7 @@ def insert_code(docx_path, code, after_index, out=None, theme="Editor (Geany-lik
     if not 0 <= after_index < len(children):
         raise IndexError("index %d out of range" % after_index)
 
-    lines = tokenize_lines(code)
+    lines = tokenize_lines(code, language)
     _insert_code_lines(body, after_index, lines, colors, font, size, fill, indent)
 
     data["word/document.xml"] = etree.tostring(
@@ -611,7 +619,7 @@ def code_block_text(data, start, count):
 
 def replace_code_block(docx_path, start, count, code, out=None,
                        theme="Editor (Geany-like)", font="Consolas", size=20,
-                       fill="F7F7F7", indent=360, backup=True):
+                       fill="F7F7F7", indent=360, backup=True, language="python"):
     """Replace an existing highlighted code block with new highlighted code."""
     colors = THEMES.get(theme, {})
     infos, data = load(docx_path)
@@ -627,7 +635,7 @@ def replace_code_block(docx_path, start, count, code, out=None,
     for _ in range(count):
         body.remove(body[start])
 
-    lines = tokenize_lines(code)
+    lines = tokenize_lines(code, language)
     _insert_code_lines(body, start - 1 if start > 0 else -1, lines,
                        colors, font, size, fill, indent)
     data["word/document.xml"] = etree.tostring(
@@ -895,6 +903,65 @@ def set_paragraph_numbering(docx_path, index, num_id, ilvl=0, out=None, backup=T
     target = out or docx_path
     backup_path = _finish_write(docx_path, target, infos, data, backup)
     return backup_path
+
+
+def find_libreoffice():
+    """Locate LibreOffice on Windows, Linux or macOS."""
+    direct = shutil.which("soffice.exe") or shutil.which("soffice") or shutil.which("libreoffice")
+    if direct and os.path.isfile(direct):
+        return direct
+    if platform.system() == "Windows":
+        roots = [os.environ.get("ProgramFiles"),
+                 os.environ.get("ProgramFiles(x86)"),
+                 os.environ.get("LOCALAPPDATA")]
+        for root in roots:
+            if root:
+                candidate = os.path.join(root, "LibreOffice", "program", "soffice.exe")
+                if os.path.isfile(candidate):
+                    return candidate
+    for candidate in ("/usr/bin/libreoffice", "/usr/bin/soffice",
+                      "/Applications/LibreOffice.app/Contents/MacOS/soffice"):
+        if os.path.isfile(candidate):
+            return candidate
+    return None
+
+
+def render_pdf(docx_path, out_dir=None):
+    """Convert a .docx to PDF with a private headless LibreOffice profile."""
+    exe = find_libreoffice()
+    if not exe:
+        raise RuntimeError("LibreOffice was not found on this system.")
+    out_dir = out_dir or tempfile.mkdtemp(prefix="insert-code-preview-")
+    os.makedirs(out_dir, exist_ok=True)
+    profile = pathlib.Path(tempfile.mkdtemp(prefix="insert-code-lo-")).as_uri()
+    command = [exe, "-env:UserInstallation=" + profile, "--headless",
+               "--convert-to", "pdf", "--outdir", out_dir, docx_path]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=180)
+    pdf = os.path.join(out_dir, os.path.splitext(os.path.basename(docx_path))[0] + ".pdf")
+    if result.returncode != 0 or not os.path.isfile(pdf):
+        raise RuntimeError("LibreOffice could not render the document: " +
+                           (result.stderr or result.stdout or "unknown error"))
+    return pdf
+
+
+def render_preview_images(pdf_path, scale=1.5):
+    """Render PDF pages to PNG files using PyMuPDF."""
+    try:
+        import pymupdf as fitz
+    except ImportError:
+        try:
+            import fitz
+        except ImportError:
+            raise RuntimeError("PyMuPDF is required for page preview (pip install PyMuPDF).")
+    document = fitz.open(pdf_path)
+    folder = tempfile.mkdtemp(prefix="insert-code-pages-")
+    paths = []
+    for number, page in enumerate(document, start=1):
+        pixmap = page.get_pixmap(matrix=fitz.Matrix(scale, scale))
+        path = os.path.join(folder, "page-%d.png" % number)
+        pixmap.save(path)
+        paths.append(path)
+    return paths
 
 
 def main():

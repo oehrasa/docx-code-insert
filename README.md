@@ -5,6 +5,20 @@ A small cross-platform tool that inserts a Python file or code blocks into a `.d
 with a monospace font and a light code-block background.
 I made this out of frustation with libre
 
+## Screenshots
+
+**Main window — heading badges and the document preview:**
+
+![Main window with heading badges](docs/main-preview.png)
+
+**Structured text dialog — edit a heading or insert list items:**
+
+![Structured text dialog](docs/structured-dialog.png)
+
+**Folded code block in the preview:**
+
+![Folded code block](docs/folded-code.png)
+
 ## Features
 
 - Graphical interface built with **Tkinter** (included with Python)

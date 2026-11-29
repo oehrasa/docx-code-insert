@@ -11,8 +11,10 @@ import ast
 import json
 import os
 import platform
+import re
 import sys
 import tkinter as tk
+from PIL import Image, ImageTk
 from tkinter import (colorchooser, filedialog, messagebox, ttk,
                      font as tkfont)
 
@@ -67,6 +69,18 @@ def default_font():
     return "DejaVu Sans Mono"
 
 
+LANGUAGES = ["python", "c", "cpp", "java", "javascript", "typescript",
+             "html", "css", "sql", "bash", "json", "xml", "ruby",
+             "php", "go", "rust"]
+EXT_LANG = {
+    ".py": "python", ".c": "c", ".h": "c", ".cpp": "cpp", ".cc": "cpp",
+    ".java": "java", ".js": "javascript", ".ts": "typescript",
+    ".html": "html", ".css": "css", ".sql": "sql", ".sh": "bash",
+    ".json": "json", ".xml": "xml", ".rb": "ruby", ".php": "php",
+    ".go": "go", ".rs": "rust",
+}
+
+
 class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
     def __init__(self):
         super().__init__()
@@ -99,6 +113,7 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         self.theme_var.set(saved.get("theme", "Editor (Geany-like)"))
         self._on_theme()
         self.font_var.set(saved.get("font", default_font()))
+        self.lang_var.set(saved.get("language", "python"))
         self.size_var.set(str(saved.get("size", 10)))
         if saved.get("background"):
             self.bg_var.set(saved["background"])
@@ -109,9 +124,10 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         self.rebuild_preview()
         self._last_doc_dir = saved.get("last_doc_dir") or None
         self._last_code_dir = saved.get("last_code_dir") or None
+        self._restore_view(saved)
 
         # Persist changes made after startup.
-        for var in (self.theme_var, self.font_var, self.size_var,
+        for var in (self.theme_var, self.font_var, self.lang_var, self.size_var,
                     self.bg_var, self.mode_var, self.backup_var, self.out_var,
                     self.fold_var, self.skip_var):
             var.trace_add("write", lambda *_: self.save_settings())
@@ -128,13 +144,34 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
             self.bind(sequence, command)
         self._schedule_syntax_check()
 
+    def _restore_view(self, saved):
+        geometry = saved.get("geometry")
+        match = re.match(r"^(\d+)x(\d+)([+-]\d+)([+-]\d+)$", geometry or "")
+        if match:
+            width, height = int(match.group(1)), int(match.group(2))
+            if (900 <= width <= self.winfo_screenwidth()
+                    and 560 <= height <= self.winfo_screenheight()):
+                self.geometry(geometry)
+        sash = saved.get("sash")
+        panes = getattr(self, "panes", None)
+        if panes is not None and isinstance(sash, list):
+            try:
+                for i, value in enumerate(sash[:max(0, len(panes.panes()) - 1)]):
+                    panes.sashpos(i, int(value))
+            except Exception:
+                pass
+
     def _focus_search(self):
         if getattr(self, "search_entry", None) is not None:
             self.search_entry.focus_set()
             self.search_entry.select_range(0, "end")
 
     def destroy(self):
-        """Cancel pending timers before closing to avoid Tcl callback errors."""
+        """Cancel pending timers and save view settings before closing."""
+        try:
+            self.save_settings()
+        except Exception:
+            pass
         if getattr(self, "_syntax_after", None) is not None:
             try:
                 self.after_cancel(self._syntax_after)
@@ -150,6 +187,7 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         main.pack(fill="both", expand=True)
 
         panes = ttk.PanedWindow(main, orient="horizontal")
+        self.panes = panes
         panes.pack(fill="both", expand=True)
 
         left = ttk.Frame(panes, padding=(4, 0, 8, 0))
@@ -177,7 +215,11 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
 
         bar = ttk.Frame(f)
         bar.pack(fill="x", pady=(0, 6))
-        ttk.Button(bar, text="Load .py file…", command=self.load_code_file).pack(side="left")
+        ttk.Label(bar, text="Language:").pack(side="left")
+        self.lang_var = tk.StringVar(value="python")
+        ttk.Combobox(bar, textvariable=self.lang_var, values=LANGUAGES,
+                     width=11, state="readonly").pack(side="left", padx=(4, 8))
+        ttk.Button(bar, text="Load file…", command=self.load_code_file).pack(side="left")
         ttk.Button(bar, text="Clear", command=self.clear_code).pack(side="left", padx=6)
         self.code_source = tk.StringVar(value="Source: nothing yet — paste below or load a file")
         ttk.Label(bar, textvariable=self.code_source, foreground="#666666").pack(side="left")
@@ -285,6 +327,10 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         ttk.Label(f, text="hex, no #   •   Word stores font size in half-points",
                   foreground="#666666").grid(row=1, column=3, columnspan=3,
                                              sticky="w", padx=(12, 0), pady=(6, 0))
+        ttk.Button(f, text="Export preset", command=self.export_preset
+                   ).grid(row=2, column=0, sticky="w", pady=(6, 0))
+        ttk.Button(f, text="Import preset", command=self.import_preset
+                   ).grid(row=2, column=1, sticky="w", pady=(6, 0))
 
     def _build_output_frame(self, parent):
         f = ttk.LabelFrame(parent, text=" 5 · Output ", padding=6)
@@ -315,6 +361,7 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         ttk.Button(f, text="Save", command=self.save).pack(side="left", padx=6)
         ttk.Button(f, text="Save As…", command=self.save_as).pack(side="left")
         ttk.Button(f, text="Replace…", command=self.open_replace).pack(side="left", padx=6)
+        ttk.Button(f, text="Page preview", command=self.open_page_preview).pack(side="left")
         ttk.Button(f, text="Quit", command=self.destroy).pack(side="left", padx=8)
         self.status = tk.StringVar(value="Ready — choose a document and paste or load some code.")
         ttk.Label(f, textvariable=self.status, anchor="w", relief="sunken", padding=4
@@ -337,6 +384,7 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         write_settings({
             "theme": self.theme_var.get(),
             "font": self.font_var.get(),
+            "language": self.lang_var.get(),
             "size": self.size_var.get(),
             "background": self.bg_var.get(),
             "mode": self.mode_var.get(),
@@ -345,6 +393,10 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
             "hide_blanks": self.skip_var.get(),
             "last_doc_dir": self._last_doc_dir,
             "last_code_dir": self._last_code_dir,
+            "geometry": self.geometry(),
+            "sash": [self.panes.sashpos(i)
+                     for i in range(max(0, len(self.panes.panes()) - 1))]
+                    if getattr(self, "panes", None) is not None else [],
         })
 
     def on_drop(self, event):
@@ -365,7 +417,7 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
                     self._last_doc_dir = os.path.dirname(path)
                     self.refresh()
                     messages.append("document: " + os.path.basename(path))
-                elif ext in (".py", ".txt") or ext == "":
+                elif ext in EXT_LANG or ext == ".txt" or ext == "":
                     self._load_code(path)
                     messages.append("code: " + os.path.basename(path))
                 else:
@@ -382,6 +434,9 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         self.code_text.delete("1.0", "end")
         self.code_text.insert("1.0", code)
         self.code_source.set("Source: " + os.path.basename(path))
+        language = EXT_LANG.get(os.path.splitext(path)[1].lower())
+        if language:
+            self.lang_var.set(language)
         self._last_code_dir = os.path.dirname(path)
         self._schedule_syntax_check()
 
@@ -404,6 +459,58 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         if path:
             self.out_var.set(path)
             self.mode_var.set("saveas")
+
+    def _preset_data(self):
+        return {
+            "theme": self.theme_var.get(),
+            "font": self.font_var.get(),
+            "language": self.lang_var.get(),
+            "size": self.size_var.get(),
+            "background": self.bg_var.get(),
+            "mode": self.mode_var.get(),
+            "backup": self.backup_var.get(),
+        }
+
+    def export_preset(self, path=None):
+        path = path or filedialog.asksaveasfilename(
+            title="Export style preset", defaultextension=".json",
+            filetypes=[("JSON preset", "*.json")])
+        if not path:
+            return
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(self._preset_data(), f, indent=2)
+        except Exception as exc:
+            messagebox.showerror("Export preset", str(exc))
+            return
+        self.status.set("Exported preset to " + path)
+
+    def import_preset(self, path=None):
+        path = path or filedialog.askopenfilename(
+            title="Import style preset", filetypes=[("JSON preset", "*.json")])
+        if not path:
+            return
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+            if data.get("theme") in engine.THEMES:
+                self.theme_var.set(data["theme"])
+            if data.get("font"):
+                self.font_var.set(data["font"])
+            if data.get("language") in LANGUAGES:
+                self.lang_var.set(data["language"])
+            if str(data.get("size", "")).isdigit():
+                self.size_var.set(str(data["size"]))
+            if re.fullmatch(r"[0-9A-Fa-f]{6}", str(data.get("background", ""))):
+                self.bg_var.set(data["background"])
+            if data.get("mode") in ("backup", "saveas"):
+                self.mode_var.set(data["mode"])
+            if "backup" in data:
+                self.backup_var.set(bool(data["backup"]))
+        except Exception as exc:
+            messagebox.showerror("Import preset", str(exc))
+            return
+        self.status.set("Imported preset from " + path)
 
     def _record_history(self, source, description):
         """Keep a permanent timestamped snapshot before a change."""
@@ -531,6 +638,10 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         code = self.code_text.get("1.0", "end-1c")
         if not code.strip():
             self.syntax_var.set("Syntax: empty")
+            self.syntax_label.configure(foreground="#666666")
+            return
+        if self.lang_var.get() != "python":
+            self.syntax_var.set("Syntax: " + self.lang_var.get() + " (not checked)")
             self.syntax_label.configure(foreground="#666666")
             return
         try:
@@ -717,6 +828,22 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
 
     def open_replace(self):
         ReplaceDialog(self)
+
+    def open_page_preview(self):
+        """Opt-in: render the actual document pages through LibreOffice."""
+        source = self.last_output or self.doc_var.get().strip()
+        if not source or not os.path.isfile(source):
+            messagebox.showwarning("Page preview", "Choose a valid Word document first.")
+            return
+        self.status.set("Rendering pages with LibreOffice…")
+        self.update_idletasks()
+        try:
+            pdf = engine.render_pdf(source)
+            images = engine.render_preview_images(pdf)
+        except Exception as exc:
+            messagebox.showerror("Page preview", str(exc))
+            return
+        PagePreviewWindow(self, images)
 
     def _on_fold_changed(self):
         """Toggling folding starts fresh: no block stays expanded."""
@@ -952,7 +1079,7 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         sb.pack(side="right", fill="y")
 
         configured = set()
-        for line in engine.tokenize_lines(code):
+        for line in engine.tokenize_lines(code, self.lang_var.get()):
             for value, ttype in line:
                 color = engine.color_for(ttype, colors)
                 tag = "tok_" + color
@@ -980,14 +1107,15 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         source = self.last_output or doc
         try:
             code = self._code()
-            try:
-                ast.parse(code)
-            except SyntaxError as exc:
-                if not messagebox.askyesno(
-                        "Syntax warning",
-                        "The code has a syntax error on line %s:\n%s\n\nInsert anyway?"
-                        % (exc.lineno, exc.msg)):
-                    return
+            if self.lang_var.get() == "python":
+                try:
+                    ast.parse(code)
+                except SyntaxError as exc:
+                    if not messagebox.askyesno(
+                            "Syntax warning",
+                            "The code has a syntax error on line %s:\n%s\n\nInsert anyway?"
+                            % (exc.lineno, exc.msg)):
+                        return
             theme, font_name, size, fill = self._style()
             out = self._output_target()
             self._record_history(source, "replace code block" if replacing else "insert code")
@@ -995,12 +1123,12 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
                 count, backup_path = engine.replace_code_block(
                     source, start, old_count, code, out=out, theme=theme,
                     font=font_name, size=size, fill=fill,
-                    backup=self.backup_var.get())
+                    backup=self.backup_var.get(), language=self.lang_var.get())
             else:
                 count, backup_path = engine.insert_code(
                     doc, code, inserted_at, out=out, theme=theme,
                     font=font_name, size=size, fill=fill,
-                    backup=self.backup_var.get())
+                    backup=self.backup_var.get(), language=self.lang_var.get())
         except Exception as exc:
             messagebox.showerror("Insert failed", str(exc))
             return
@@ -1372,6 +1500,32 @@ class ReplaceDialog(tk.Toplevel):
         parent.refresh()
         parent.status.set("Replaced %d text node(s)" % changed)
         self.destroy()
+
+
+class PagePreviewWindow(tk.Toplevel):
+    """Show PDF-rendered pages of the document (opt-in)."""
+
+    def __init__(self, parent, images):
+        super().__init__(parent)
+        self.title("Page preview — %d page(s)" % len(images))
+        self.geometry("900x700")
+        self.transient(parent)
+        self.photos = []
+        canvas = tk.Canvas(self, background="#555555", highlightthickness=0)
+        bar = ttk.Scrollbar(self, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=bar.set)
+        canvas.pack(side="left", fill="both", expand=True)
+        bar.pack(side="right", fill="y")
+        y = 12
+        widest = 0
+        for path in images:
+            image = Image.open(path)
+            photo = ImageTk.PhotoImage(image)
+            self.photos.append(photo)
+            canvas.create_image(12, y, anchor="nw", image=photo)
+            widest = max(widest, image.width)
+            y += image.height + 24
+        canvas.configure(scrollregion=(0, 0, widest + 24, y))
 
 
 def main():
