@@ -6,8 +6,8 @@
 
 A small cross-platform GUI and CLI that edits **existing** `.docx` files in place.
 Paste syntax-highlighted Python (or other languages), fix A/B/C heading lists,
-and keep every change recoverable. Built for lab reports written in LibreOffice
-or Word. The tool starts empty — you choose the files when you run it.
+and keep every change recoverable.
+I made it out of frustation and libre writer skill issues. 
 
 ```
     ┌──────────────┐        insert / edit        ┌──────────────┐
@@ -21,15 +21,15 @@ or Word. The tool starts empty — you choose the files when you run it.
 
 ## Features
 
-- Paste code into a text box, or load/drop a file; 16 languages supported
-- Syntax-highlighted, editable code blocks — click a block in the preview to edit it
+- Paste code into a text box, or load/drop a file; 16 programming languages supported
+- Syntax-highlight, editable code blocks, click a block in the preview to edit it
 - Fold code blocks in the preview; click a folded block to expand
 - Plain-text document preview with search, paragraph numbers and click-to-select
 - Headings shown with their numbering ID and colour: same colour = same list
 - Fix headings, match previous heading, or copy one paragraph's style to many
 - Structured-text dialog: mix headings, A/B/C lists and bullets in one insertion
 - Find/replace text across the document
-- Ctrl+S save, Ctrl+Shift+S save as, Ctrl+R refresh, Ctrl+F find
+- Ctrl+S save, Ctrl+Shift+S save as, Ctrl+R refresh, Ctrl+F find obviously
 - Opt-in page preview rendered through headless LibreOffice
 - Timestamped backups are kept; Undo and Restore are always available
 - Style presets can be exported/imported as JSON
@@ -58,6 +58,24 @@ The GUI opens empty. Pick a `.docx`, click the paragraph before your insertion
 point, paste or load code, then click **Insert code**. Use **Structured text…**
 for headings and lists, **Save** / **Save As…** to write the result.
 
+## Usage notes
+
+- **Drag & drop:** drop a `.docx` anywhere on the window, or a code file into the
+  code box. Language is detected from the file extension.
+- **Live syntax check:** the code box shows `Syntax: OK` or an error line;
+  invalid Python asks for confirmation before inserting.
+- **Edit a code block:** click a line inside it → **Edit block** → edit the text
+  → **Insert code** replaces that block instead of inserting a new one.
+- **Structured text:** each row is one paragraph. Set Text, Style, Numbering and
+  Level, then **Apply**. Save from the main window, not the dialog.
+- **Presets:** **Export preset** / **Import preset** save and load theme, font,
+  language, size, background and backup mode as JSON.
+- **Page preview:** needs LibreOffice installed. The button renders the current
+  document to PDF with a private profile and shows the pages; nothing is rendered
+  until you click it.
+- **Remembered view:** the fold/hide-blank checkboxes, window size and pane split
+  are restored on the next launch.
+
 ## Headings and lists
 
 Each heading in the preview shows `[H4 · N7]`: `H4` is the style level, `N7` is
@@ -69,8 +87,7 @@ different N values mean they look alike but are not connected.
 - **Copy style** copies the active paragraph's style to Ctrl+click selections.
 
 Heading font and size come from the document's Heading style by default;
-uncheck **Match heading style** to set them manually. Times New Roman is
-available in both font lists.
+uncheck **Match heading style** to set them manually.
 
 ## Command line
 
@@ -80,7 +97,8 @@ python3 insert_highlighted_code.py report.docx snippet.py --after-index 12
 python3 insert_highlighted_code.py report.docx snippet.py --after-index 12 --no-backup
 ```
 
-On Windows use `python` or `py -3` instead of `python3`.
+On Windows use `python` or `py -3` instead of `python3`. Structured-text
+editing, heading repair and page preview are GUI-only.
 
 ## Safety and settings
 
@@ -91,8 +109,7 @@ snapshot and **Backups…** restores any saved snapshot.
 
 Preferences live in a per-user JSON file (`~/.config/insert-code/settings.json`
 on Linux, `%APPDATA%\insert-code\settings.json` on Windows). Document paths and
-save paths are never stored. Local agent notes are in `AGENTS.md`, which is
-Git-ignored.
+save paths are never stored.
 
 ## License
 
