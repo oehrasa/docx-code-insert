@@ -7,15 +7,15 @@
 
 A small cross-platform GUI and CLI that edits **existing** `.docx` files in place.
 Paste syntax-highlighted Python (or other languages), fix A/B/C heading lists,
-and keep every change recoverable.
-I made it out of frustation and libre writer skill issues. 
+and keep every change recoverable. Built for lab reports edited in LibreOffice.
 
 ```
-    ┌──────────────┐        insert / edit        ┌──────────────┐
-    │  report.docx ├─────────────────────────────► │  report.docx │
+    ┌──────────────┐                              ┌──────────────┐
+    │  report.docx ├─────── insert / edit ───────► │  report.docx │
     └──────┬───────┘                              └──────┬───────┘
            │                                             │
-           └──────────► backups/ + undo snapshots ◄──────┘
+           │                                             │
+           └────────────► backups/ + undo snapshots ◄────┘
 ```
 
 <img width="750" src="docs/main-preview.png" alt="Main window with heading badges" align="center">
@@ -43,18 +43,33 @@ I made it out of frustation and libre writer skill issues.
 
 ## Quick start
 
+### Linux / macOS
+
 ```bash
-# Linux / macOS
-cd /home/oehrasa/insert-code
+# Debian / Ubuntu: sudo apt install python3-tk
+# Fedora:          sudo dnf install python3-tkinter
+cd /path/to/insert-code
 python3 -m pip install -r requirements.txt
 ./run_gui.sh
 ```
 
-```bat
-:: Windows
-python -m pip install -r requirements.txt
-run_gui.bat
-```
+### Windows
+
+1. Install Python 3.8+ from [python.org](https://www.python.org/downloads/)
+   and tick **"Add Python to PATH"** (the installer includes Tkinter).
+2. Open Command Prompt in the cloned folder and install dependencies:
+
+   ```bat
+   python -m pip install -r requirements.txt
+   ```
+
+3. Start the GUI by double-clicking `run_gui.bat`, or run:
+
+   ```bat
+   python insert_code_gui.py
+   ```
+
+   If `python` is not recognised, use `py -3` instead.
 
 The GUI opens empty. Pick a `.docx`, click the paragraph before your insertion
 point, paste or load code, then click **Insert code**. Use **Structured text…**
