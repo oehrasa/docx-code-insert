@@ -11,7 +11,7 @@ and keep every change recoverable. Built for lab reports edited in LibreOffice.
 
 ```
     ┌──────────────┐                              ┌──────────────┐
-    │  report.docx ├─────── insert / edit ───────► │  report.docx │
+    │  report.docx ├────── insert / edit ───────► │  report.docx │
     └──────┬───────┘                              └──────┬───────┘
            │                                             │
            │                                             │
