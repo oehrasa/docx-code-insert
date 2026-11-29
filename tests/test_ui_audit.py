@@ -63,7 +63,11 @@ def ui_app(tmp_path):
     messagebox.showerror = lambda *a, **k: None
     messagebox.askyesno = lambda *a, **k: True
     import insert_code_gui as gui
-    app = gui.App()
+    import tkinter
+    try:
+        app = gui.App()
+    except tkinter.TclError as exc:
+        pytest.skip("Tk is unavailable: %s" % exc)
     doc = make_docx(tmp_path / "ui.docx")
     app.doc_var.set(str(doc))
     app.refresh()

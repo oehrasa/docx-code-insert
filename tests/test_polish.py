@@ -6,8 +6,8 @@ import sys
 
 import pytest
 
-from insert_code_gui import App, config_path, load_settings
-from test_engine import make_docx, text_of
+from insert_code_gui import config_path, load_settings
+from test_engine import gui_app_or_skip, make_docx, text_of
 
 
 def test_cli_extended_options(tmp_path):
@@ -38,7 +38,7 @@ def test_undo_history_rebuilt_from_backups(tmp_path):
     insert_code(doc, "added = True\n", 0, backup=True)
     assert "added" in text_of(doc)
 
-    app = App()
+    app = gui_app_or_skip()
     app.doc_var.set(str(doc))
     app.refresh()
     assert app.history, "undo history was not rebuilt from backups"
@@ -54,7 +54,7 @@ def test_reset_settings(tmp_path):
     from insert_code_gui import reset_settings
     from tkinter import messagebox
     messagebox.askyesno = lambda *a, **k: True
-    app = App()
+    app = gui_app_or_skip()
     app.size_var.set("14")
     app.save_settings()
     assert os.path.isfile(config_path())

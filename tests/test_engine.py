@@ -64,6 +64,15 @@ def make_docx(path):
     return path
 
 
+def gui_app_or_skip():
+    import tkinter
+    import insert_code_gui
+    try:
+        return insert_code_gui.App()
+    except tkinter.TclError as exc:
+        pytest.skip("Tk is unavailable: %s" % exc)
+
+
 def text_of(path):
     _, data = load(path)
     from lxml import etree
@@ -131,19 +140,17 @@ def test_describe_body(tmp_path):
 def test_gui_smoke():
     if not os.environ.get("DISPLAY") and os.name != "nt":
         pytest.skip("no display available")
-    import insert_code_gui
-    app = insert_code_gui.App()
+    app = gui_app_or_skip()
     app.destroy()
 
 
 def test_table_cell_dialog():
     if not os.environ.get("DISPLAY") and os.name != "nt":
         pytest.skip("no display available")
-    import insert_code_gui
     import tempfile
     folder = tempfile.mkdtemp()
     doc = make_docx(os.path.join(folder, "table.docx"))
-    app = insert_code_gui.App()
+    app = gui_app_or_skip()
     app.doc_var.set(doc)
     app.refresh()
     app.open_table_cell()
