@@ -96,6 +96,31 @@ for headings and lists, **Save** / **Save As…** to write the result.
   are restored on the next launch. **Reset settings** clears them all.
 - **Undo after restart:** the Undo list is rebuilt from `backups/` on launch.
 
+## Typical lab-report workflow
+
+1. Load the report with **Browse…** or drag the `.docx` onto the window. The
+   preview lists every paragraph with an index.
+2. Click the paragraph that should come **before** the new content.
+3. Paste your code, or load a file, pick the language, then click **Insert code**.
+   The new block is highlighted and folded if **Fold code** is enabled.
+4. To change it later, click a line inside the block → **Edit block** → edit the
+   text → **Insert code**. That replaces the block instead of adding another.
+5. For a heading followed by a numbered list, open **Structured text…**. Each row
+   is one paragraph. For example: a `Heading4` row with `None`, then a `Normal`
+   row with `A) B) C)`, then another with `Continue previous`. A/B/C is only an
+   example — decimal, lower-letter, Roman and bullet formats are also available.
+   Click **Apply**, then save from the main window.
+6. If a heading sequence looks wrong, see **Headings and lists** below. Use
+   **Refresh** after editing the file in LibreOffice, and **Undo** / **Restore .bak**
+   if a change goes wrong.
+
+### Troubleshooting
+
+- A list shows `B, B, C` → headings use different numbering IDs → **Fix heads**.
+- A code block cannot be edited → click a line inside it before **Edit block**.
+- Page preview fails → LibreOffice is not installed or not detected.
+- Inserted text is not highlighted → check the **Language** dropdown.
+
 ## Headings and lists
 
 Each heading in the preview shows `[H4 · N7]`: `H4` is the style level, `N7` is
