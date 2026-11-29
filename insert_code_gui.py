@@ -271,6 +271,8 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
                    command=self.copy_style_to_selected).pack(side="left", padx=4)
         ttk.Button(options, text="Backups…",
                    command=self.open_backups).pack(side="left", padx=4)
+        ttk.Button(options, text="Cell…",
+                   command=self.open_table_cell).pack(side="left", padx=4)
 
         wrap = ttk.Frame(f)
         wrap.pack(fill="both", expand=True)
@@ -825,6 +827,17 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
             messagebox.showwarning("Backups", "No backups found for this document.")
             return
         BackupDialog(self, source, backups)
+
+    def open_table_cell(self):
+        source = self.last_output or self.doc_var.get().strip()
+        if not source or not os.path.isfile(source):
+            messagebox.showwarning("Table cell", "Choose a valid Word document first.")
+            return
+        cells = engine.list_table_paragraphs(source)
+        if not cells:
+            messagebox.showinfo("Table cell", "This document has no table paragraphs.")
+            return
+        TableCellDialog(self, source, cells)
 
     def open_replace(self):
         ReplaceDialog(self)
@@ -1499,6 +1512,97 @@ class ReplaceDialog(tk.Toplevel):
         parent.last_output = parent._output_target() or source
         parent.refresh()
         parent.status.set("Replaced %d text node(s)" % changed)
+        self.destroy()
+
+
+class TableCellDialog(tk.Toplevel):
+    """Work with paragraphs inside document tables."""
+
+    def __init__(self, parent, source, cells):
+        super().__init__(parent)
+        self.parent_app = parent
+        self.source = source
+        self.cells = cells
+        self.title("Table cells — " + os.path.basename(source))
+        self.geometry("620x420")
+        self.transient(parent)
+        f = ttk.Frame(self, padding=12)
+        f.pack(fill="both", expand=True)
+        self.tree = ttk.Treeview(f, columns=("cell", "text"), show="headings", height=10)
+        self.tree.heading("cell", text="Table / row / cell / para")
+        self.tree.heading("text", text="Text")
+        self.tree.column("cell", width=150, anchor="w")
+        self.tree.column("text", anchor="w")
+        sb = ttk.Scrollbar(f, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=sb.set)
+        self.tree.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        for i, cell in enumerate(cells):
+            loc = cell["location"]
+            self.tree.insert("", "end", iid=str(i),
+                             values=("%d / %d / %d / %d" % loc, cell["text"][:80]))
+        self.tree.selection_set("0")
+
+        form = ttk.LabelFrame(self, text=" Replace selected cell paragraph ", padding=8)
+        form.pack(fill="x", padx=12, pady=8)
+        self.text_var = tk.StringVar()
+        ttk.Entry(form, textvariable=self.text_var, width=52).pack(side="left", padx=(0, 8))
+        self.style_var = tk.StringVar(value="Normal")
+        ttk.Combobox(form, textvariable=self.style_var, values=["Normal", "Heading4"],
+                     width=12, state="readonly").pack(side="left")
+
+        bar = ttk.Frame(self, padding=12)
+        bar.pack(fill="x")
+        ttk.Button(bar, text="Insert code here", command=self.insert_code).pack(side="left")
+        ttk.Button(bar, text="Replace text", command=self.replace_text).pack(side="left", padx=8)
+        ttk.Button(bar, text="Cancel", command=self.destroy).pack(side="left")
+
+    def selected(self):
+        sel = self.tree.selection()
+        if not sel:
+            messagebox.showwarning("Table cell", "Select a cell paragraph first.")
+            return None
+        return self.cells[int(sel[0])]["location"]
+
+    def insert_code(self):
+        location = self.selected()
+        if location is None:
+            return
+        parent = self.parent_app
+        try:
+            code = parent._code()
+            theme, font, size, fill = parent._style()
+            parent._record_history(self.source, "insert code in table cell")
+            count, _ = engine.table_insert_code(
+                self.source, location, code, out=parent._output_target(),
+                theme=theme, font=font, size=size, fill=fill,
+                backup=parent.backup_var.get(), language=parent.lang_var.get())
+        except Exception as exc:
+            messagebox.showerror("Table cell", str(exc))
+            return
+        parent.last_output = parent._output_target() or self.source
+        parent.refresh()
+        parent.status.set("Inserted %d line(s) in table cell" % count)
+        self.destroy()
+
+    def replace_text(self):
+        location = self.selected()
+        if location is None:
+            return
+        parent = self.parent_app
+        style = None if self.style_var.get() == "Normal" else self.style_var.get()
+        try:
+            parent._record_history(self.source, "replace table cell text")
+            engine.table_edit_paragraph(
+                self.source, location, text=self.text_var.get(), style=style,
+                numbering=None, font=parent.font_var.get(),
+                size=int(parent.size_var.get()) * 2, backup=parent.backup_var.get())
+        except Exception as exc:
+            messagebox.showerror("Table cell", str(exc))
+            return
+        parent.last_output = self.source
+        parent.refresh()
+        parent.status.set("Replaced table cell paragraph")
         self.destroy()
 
 

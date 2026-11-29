@@ -28,7 +28,8 @@ I made it out of frustation and libre writer skill issues.
 - Headings shown with their numbering ID and colour: same colour = same list
 - Fix headings, match previous heading, or copy one paragraph's style to many
 - Structured-text dialog: mix headings, A/B/C lists and bullets in one insertion
-- Find/replace text across the document
+- Find/replace text across the document, including phrases split across coloured runs
+- Table-cell paragraphs can be edited or receive code via **Cell…**
 - Ctrl+S save, Ctrl+Shift+S save as, Ctrl+R refresh, Ctrl+F find obviously
 - Opt-in page preview rendered through headless LibreOffice
 - Timestamped backups are kept; Undo and Restore are always available
@@ -70,6 +71,8 @@ for headings and lists, **Save** / **Save As…** to write the result.
   Level, then **Apply**. Save from the main window, not the dialog.
 - **Presets:** **Export preset** / **Import preset** save and load theme, font,
   language, size, background and backup mode as JSON.
+- **Table cells:** **Cell…** lists every paragraph inside tables; insert code
+  after it or replace its text.
 - **Page preview:** needs LibreOffice installed. The button renders the current
   document to PDF with a private profile and shows the pages; nothing is rendered
   until you click it.
@@ -110,6 +113,18 @@ snapshot and **Backups…** restores any saved snapshot.
 Preferences live in a per-user JSON file (`~/.config/insert-code/settings.json`
 on Linux, `%APPDATA%\insert-code\settings.json` on Windows). Document paths and
 save paths are never stored.
+
+## Development
+
+Self-contained tests live in `tests/` and generate their own DOCX fixtures:
+
+```bash
+python -m pip install -r requirements.txt
+python -m pip install pytest
+python -m pytest tests -q
+```
+
+GitHub Actions runs the same suite on Windows and Linux.
 
 ## License
 

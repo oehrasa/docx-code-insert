@@ -166,6 +166,7 @@ def paragraph_text(p):
 
 def load(path):
     """Read a .docx into (ZipInfo list, {name: bytes}). Validate the package."""
+    path = os.fspath(path)
     with zipfile.ZipFile(path) as z:
         infos = z.infolist()
         names = [info.filename for info in infos]
@@ -176,7 +177,7 @@ def load(path):
 
 def save(path, infos, data):
     """Write the package atomically, preserving per-entry ZIP metadata."""
-    target = os.path.abspath(path)
+    target = os.path.abspath(os.fspath(path))
     directory = os.path.dirname(target) or "."
     fd, tmp = tempfile.mkstemp(prefix=".insert-code-", suffix=".tmp", dir=directory)
     os.close(fd)
@@ -193,6 +194,7 @@ def save(path, infos, data):
 
 def create_backup(source, label="change"):
     """Keep a timestamped copy in a 'backups' folder next to the document."""
+    source = os.fspath(source)
     folder = os.path.join(os.path.dirname(os.path.abspath(source)), "backups")
     os.makedirs(folder, exist_ok=True)
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")[:-3]
@@ -209,6 +211,7 @@ def create_backup(source, label="change"):
 
 def list_backups(path):
     """Return backup files for path, newest first, with metadata."""
+    path = os.fspath(path)
     folder = os.path.join(os.path.dirname(os.path.abspath(path)), "backups")
     base = os.path.basename(path)
     result = []
@@ -281,7 +284,7 @@ def copy_paragraph_format(docx_path, source_index, target_indexes,
 
 
 def replace_text(docx_path, old, new, out=None, backup=True, match_case=False):
-    """Replace text inside existing runs, preserving their formatting."""
+    """Replace text in paragraphs, including phrases split across coloured runs."""
     if not old:
         raise ValueError("Search text cannot be empty")
     infos, data = load(docx_path)
@@ -289,10 +292,46 @@ def replace_text(docx_path, old, new, out=None, backup=True, match_case=False):
     flags = 0 if match_case else re.IGNORECASE
     pattern = re.compile(re.escape(old), flags)
     changed = 0
-    for node in root.iter(qn("w:t")):
-        if node.text and pattern.search(node.text):
-            node.text = pattern.sub(lambda _: new, node.text)
-            changed += 1
+    for paragraph in root.iter(qn("w:p")):
+        runs = paragraph.findall(qn("w:r"))
+        specs = []          # (character, format key)
+        formats = {}        # format key -> run properties element
+        for key, run in enumerate(runs):
+            rpr = run.find(qn("w:rPr"))
+            formats[key] = rpr
+            for node in run.findall(qn("w:t")):
+                for char in (node.text or ""):
+                    specs.append((char, key))
+        original = "".join(char for char, _ in specs)
+        if not original or not pattern.search(original):
+            continue
+        rebuilt = []
+        pos = 0
+        for match in pattern.finditer(original):
+            rebuilt.extend(specs[pos:match.start()])
+            key = specs[match.start()][1]
+            rebuilt.extend((char, key) for char in new)
+            pos = match.end()
+        rebuilt.extend(specs[pos:])
+
+        for run in runs:
+            paragraph.remove(run)
+        groups = []
+        for char, key in rebuilt:
+            if groups and groups[-1][1] == key:
+                groups[-1][0].append(char)
+            else:
+                groups.append(([char], key))
+        for chars, key in groups:
+            run = etree.Element(qn("w:r"))
+            rpr = formats.get(key)
+            if rpr is not None:
+                run.append(copy.deepcopy(rpr))
+            node = etree.SubElement(run, qn("w:t"))
+            node.set(XML_SPACE, "preserve")
+            node.text = "".join(chars)
+            paragraph.append(run)
+        changed += 1
     if not changed:
         return 0, None
     backup_path = _write_document(docx_path, root, infos, data, out, backup)
@@ -301,6 +340,8 @@ def replace_text(docx_path, old, new, out=None, backup=True, match_case=False):
 
 def _finish_write(docx_path, target, infos, data, backup):
     """Keep backups (latest .bak plus timestamped copy), then write atomically."""
+    docx_path = os.fspath(docx_path)
+    target = os.fspath(target) if target is not None else target
     backup_path = None
     if backup and os.path.abspath(target) == os.path.abspath(docx_path):
         backup_path = docx_path + ".bak"
@@ -902,6 +943,98 @@ def set_paragraph_numbering(docx_path, index, num_id, ilvl=0, out=None, backup=T
         root, xml_declaration=True, encoding="UTF-8", standalone=True)
     target = out or docx_path
     backup_path = _finish_write(docx_path, target, infos, data, backup)
+    return backup_path
+
+
+def list_table_paragraphs(docx_path):
+    """Return paragraphs inside tables as (table, row, col, para) locations."""
+    _, data = load(docx_path)
+    root = etree.fromstring(data["word/document.xml"])
+    body = root.find(qn("w:body"))
+    result = []
+    for t, table in enumerate(body.findall(qn("w:tbl"))):
+        for r, row in enumerate(table.findall(qn("w:tr"))):
+            for c, cell in enumerate(row.findall(qn("w:tc"))):
+                for p, para in enumerate(cell.findall(qn("w:p"))):
+                    result.append({
+                        "location": (t, r, c, p),
+                        "text": paragraph_text(para),
+                        "table": t, "row": r, "col": c, "para": p,
+                    })
+    return result
+
+
+def _table_paragraph(root, location):
+    t, r, c, p = location
+    body = root.find(qn("w:body"))
+    tables = body.findall(qn("w:tbl"))
+    if not 0 <= t < len(tables):
+        raise ValueError("Table index out of range")
+    rows = tables[t].findall(qn("w:tr"))
+    if not 0 <= r < len(rows):
+        raise ValueError("Row index out of range")
+    cells = rows[r].findall(qn("w:tc"))
+    if not 0 <= c < len(cells):
+        raise ValueError("Cell index out of range")
+    paragraphs = cells[c].findall(qn("w:p"))
+    if not 0 <= p < len(paragraphs):
+        raise ValueError("Paragraph index out of range")
+    return cells[c], paragraphs[p]
+
+
+def table_insert_code(docx_path, location, code, position="after",
+                      out=None, theme="Editor (Geany-like)", font="Consolas",
+                      size=20, fill="F7F7F7", indent=360, backup=True,
+                      language="python"):
+    """Insert a highlighted code block beside a paragraph in a table cell."""
+    colors = THEMES.get(theme, {})
+    infos, data = load(docx_path)
+    root = etree.fromstring(data["word/document.xml"])
+    cell, target = _table_paragraph(root, location)
+    anchor = cell.index(target)
+    lines = tokenize_lines(code, language)
+    for offset, line in enumerate(lines):
+        para = make_paragraph(line, colors, font, size, fill, indent)
+        cell.insert(anchor + (1 + offset if position == "after" else offset), para)
+    backup_path = _write_document(docx_path, root, infos, data, out, backup)
+    return len(lines), backup_path
+
+
+def table_edit_paragraph(docx_path, location, text=None, style=None,
+                         numbering=None, level=0, font=None, size=20,
+                         bold=False, color=None, out=None, backup=True):
+    """Restyle or rewrite a paragraph inside a table cell."""
+    infos, data = load(docx_path)
+    root = etree.fromstring(data["word/document.xml"])
+    _, para = _table_paragraph(root, location)
+    original_text = paragraph_text(para)
+    ppr = para.find(qn("w:pPr"))
+    if ppr is None:
+        ppr = etree.Element(qn("w:pPr"))
+        para.insert(0, ppr)
+    for child in list(ppr):
+        if child.tag in (qn("w:pStyle"), qn("w:numPr")):
+            ppr.remove(child)
+    if style:
+        head = etree.Element(qn("w:pStyle"))
+        head.set(qn("w:val"), style)
+        ppr.insert(0, head)
+    if numbering == "continue":
+        raise ValueError("Numbering continuation is not supported inside table cells")
+    num_id = None
+    if numbering:
+        num_id = ensure_numbering(data, numbering, level)
+    else:
+        num_id = "0"
+    numpr = etree.SubElement(ppr, qn("w:numPr"))
+    etree.SubElement(numpr, qn("w:ilvl")).set(qn("w:val"), str(level))
+    etree.SubElement(numpr, qn("w:numId")).set(qn("w:val"), str(num_id))
+    for child in list(para):
+        if child is not ppr:
+            para.remove(child)
+    para.append(make_text_run(original_text if text is None else text,
+                              font, size, bold, color))
+    backup_path = _write_document(docx_path, root, infos, data, out, backup)
     return backup_path
 
 
