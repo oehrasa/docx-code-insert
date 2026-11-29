@@ -48,6 +48,8 @@ def test_undo_history_rebuilt_from_backups(tmp_path):
 
 
 def test_reset_settings(tmp_path):
+    if not os.environ.get("DISPLAY") and os.name != "nt":
+        pytest.skip("no display available")
     os.environ["XDG_CONFIG_HOME"] = str(tmp_path / "config")
     from insert_code_gui import reset_settings
     from tkinter import messagebox
