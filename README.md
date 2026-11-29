@@ -77,7 +77,8 @@ for headings and lists, **Save** / **Save As…** to write the result.
   document to PDF with a private profile and shows the pages; nothing is rendered
   until you click it.
 - **Remembered view:** the fold/hide-blank checkboxes, window size and pane split
-  are restored on the next launch.
+  are restored on the next launch. **Reset settings** clears them all.
+- **Undo after restart:** the Undo list is rebuilt from `backups/` on launch.
 
 ## Headings and lists
 
@@ -98,6 +99,8 @@ uncheck **Match heading style** to set them manually.
 python3 insert_highlighted_code.py --list report.docx
 python3 insert_highlighted_code.py report.docx snippet.py --after-index 12
 python3 insert_highlighted_code.py report.docx snippet.py --after-index 12 --no-backup
+python3 insert_highlighted_code.py report.docx snippet.py --after-index 12 \
+  --theme Dark --font "Courier New" --size 12 --background ABCDEF --language python
 ```
 
 On Windows use `python` or `py -3` instead of `python3`. Structured-text
@@ -125,6 +128,15 @@ python -m pytest tests -q
 ```
 
 GitHub Actions runs the same suite on Windows and Linux.
+
+### Windows manual checklist
+
+CI covers the engine on Windows, but verify these interactively there:
+
+- drag a `.docx` onto the window and a `.py` into the code box
+- **Page preview** with LibreOffice installed (`soffice.exe` detection)
+- Consolas font rendering
+- **Save** while the document is open in Word (atomic replace)
 
 ## License
 

@@ -59,6 +59,17 @@ def write_settings(data):
         pass  # failing to remember settings must never break the tool
 
 
+def erase_settings():
+    try:
+        os.remove(config_path())
+    except OSError:
+        pass
+
+
+def reset_settings():
+    erase_settings()
+
+
 def default_font():
     """Pick a monospace font that ships with the current OS."""
     system = platform.system()
@@ -333,6 +344,8 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
                    ).grid(row=2, column=0, sticky="w", pady=(6, 0))
         ttk.Button(f, text="Import preset", command=self.import_preset
                    ).grid(row=2, column=1, sticky="w", pady=(6, 0))
+        ttk.Button(f, text="Reset settings", command=self.reset_settings
+                   ).grid(row=2, column=2, sticky="w", pady=(6, 0), padx=(12, 0))
 
     def _build_output_frame(self, parent):
         f = ttk.LabelFrame(parent, text=" 5 · Output ", padding=6)
@@ -514,6 +527,14 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
             return
         self.status.set("Imported preset from " + path)
 
+    def reset_settings(self):
+        if not messagebox.askyesno(
+                "Reset settings",
+                "Delete saved preferences and return to defaults?"):
+            return
+        erase_settings()
+        self.status.set("Settings reset to defaults")
+
     def _record_history(self, source, description):
         """Keep a permanent timestamped snapshot before a change."""
         if not source or not os.path.isfile(source):
@@ -673,6 +694,11 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
             _, data = engine.load(path)
             self.para_info = engine.describe_paragraphs(data)
             self.code_flags = engine.detect_code_blocks(data)
+            self.history = [
+                (item["path"], item["label"])
+                for item in engine.list_backups(path)
+                if item["name"] != os.path.basename(path) + ".bak"
+            ]
         except Exception as exc:
             messagebox.showerror("Cannot read document", str(exc))
             return

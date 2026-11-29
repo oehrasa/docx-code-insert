@@ -1105,6 +1105,13 @@ def main():
     ap.add_argument("--after-index", type=int, help="insert after this body-child index")
     ap.add_argument("--after-text", help="insert after the paragraph containing this text")
     ap.add_argument("--out", help="output path (default: overwrite the input)")
+    ap.add_argument("--theme", default="Editor (Geany-like)",
+                    help="colour theme name")
+    ap.add_argument("--font", default="Consolas", help="code font family")
+    ap.add_argument("--size", type=int, default=10, help="font size in points")
+    ap.add_argument("--background", default="F7F7F7",
+                    help="code background hex colour (without #)")
+    ap.add_argument("--language", default="python", help="Pygments language name")
     ap.add_argument("--no-backup", action="store_true",
                     help="do not create a .bak when overwriting the original")
     args = ap.parse_args()
@@ -1135,8 +1142,10 @@ def main():
 
     with open(args.code, encoding="utf-8") as f:
         code = f.read()
-    count, backup_path = insert_code(args.docx, code, idx, out=args.out,
-                                     backup=not args.no_backup)
+    count, backup_path = insert_code(
+        args.docx, code, idx, out=args.out, backup=not args.no_backup,
+        theme=args.theme, font=args.font, size=args.size * 2,
+        fill=args.background, language=args.language)
     print("Inserted %d highlighted lines after index %d into %s"
           % (count, idx, args.out or args.docx))
     if backup_path:
