@@ -33,7 +33,7 @@ and keep every change recoverable. Built for lab reports edited in LibreOffice.
 - Find/replace text across the document, including phrases split across coloured runs
 - Table-cell paragraphs can be edited or receive code via **Table cell…**
 - Ctrl+S save, Ctrl+Shift+S save as, Ctrl+R refresh, Ctrl+F find
-- Undo/Redo, Open result, Help popup and tooltips on every control
+- Undo/Redo, Open result, Help popup and tooltips on the main controls
 - Opt-in page preview rendered through headless LibreOffice
 - Timestamped backups are kept; Undo, Redo and Restore are always available
 - Style presets can be exported/imported as JSON
