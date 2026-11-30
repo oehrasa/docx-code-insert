@@ -21,10 +21,10 @@ and keep every change recoverable. Built for lab reports edited in LibreOffice.
 <img width="750" src="docs/main-preview.png" alt="Main window with heading badges" align="center">
 
 *Main window — the right pane is the plain-text document preview with `− / +`
-font zoom. Paragraph 21 is selected; its red `[H4 · N7]` badge means Heading 4 on
-numbering list 7. The latest status message sits in **Output** beside
-**Create .bak backup**; **Log…** opens the full session log. The bottom bar keeps
-only primary actions; secondary tools are in **More…**.*
+font zoom and paragraph tools on two tidy rows. Paragraph 21 is selected; its red
+`[H4 · N7]` badge means Heading 4 on numbering list 7. **Output** groups the
+backup controls with the latest status text, **Log…** and **Page preview**. The
+bottom bar keeps only evenly spaced primary actions; other tools are in **More…**.*
 
 ## Features
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.12.3
+
+- Realigned Output into a controls group and a status/log/Page preview group.
+- Replaced the cramped status label with a two-line read-only status textbox.
+- Evenly distributed bottom-bar buttons and grouped preview actions into two rows.
+- Promoted Page preview to Output and added Ctrl+Z / Ctrl+Y shortcuts.
+
 ## 1.12.2
 
 - Fixed the tooltip corner flash by creating the tooltip window hidden and only

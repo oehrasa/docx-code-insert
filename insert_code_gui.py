@@ -232,6 +232,7 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
                     self.preview_zoom_var):
             var.trace_add("write", lambda *_: self.save_settings())
         self.status.trace_add("write", lambda *_: self._on_status_changed())
+        self._on_status_changed()
         self._settings_ready = True
 
         if DND_AVAILABLE:
@@ -241,7 +242,9 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
                 ("<Control-s>", lambda e: self.save()),
                 ("<Control-Shift-S>", lambda e: self.save_as()),
                 ("<Control-r>", lambda e: self.reload_document()),
-                ("<Control-f>", lambda e: self._focus_search())):
+                ("<Control-f>", lambda e: self._focus_search()),
+                ("<Control-z>", lambda e: self.undo()),
+                ("<Control-y>", lambda e: self.redo())):
             self.bind(sequence, command)
         self._schedule_syntax_check()
         self._update_action_states()
@@ -274,6 +277,11 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
             return
         stamp = datetime.datetime.now().strftime("%H:%M:%S")
         self.log_history.append("%s  %s" % (stamp, message))
+        if hasattr(self, "status_text"):
+            self.status_text.configure(state="normal")
+            self.status_text.delete("1.0", "end")
+            self.status_text.insert("1.0", message)
+            self.status_text.configure(state="disabled")
         self._update_action_states()
 
     def show_log(self):
@@ -512,31 +520,31 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
 
         options = ttk.Frame(f)
         options.pack(fill="x", pady=(0, 6))
-        self._tip(ttk.Button(options, text="Edit code block",
+        self._tip(ttk.Button(options, text="Edit code block", width=15,
                              command=self.edit_code_block),
                   "Load the clicked code block into the editor; Insert code then replaces it"
-                  ).pack(side="left")
-        self._tip(ttk.Button(options, text="Match heading",
+                  ).grid(row=0, column=0, sticky="w", padx=(0, 6))
+        self._tip(ttk.Button(options, text="Match heading", width=14,
                              command=self.match_previous_heading),
                   "Connect the selected heading to the previous heading's list"
-                  ).pack(side="left", padx=4)
-        self._tip(ttk.Button(options, text="Fix headings",
+                  ).grid(row=0, column=1, sticky="w", padx=(0, 6))
+        self._tip(ttk.Button(options, text="Fix headings", width=12,
                              command=self.fix_heading_lists),
                   "Unify every heading style onto one numbering list"
-                  ).pack(side="left", padx=4)
-        self._tip(ttk.Button(options, text="Copy style",
+                  ).grid(row=0, column=2, sticky="w", padx=(0, 6))
+        self._tip(ttk.Button(options, text="Copy style", width=11,
                              command=self.copy_style_to_selected),
                   "Apply the selected paragraph's style to Ctrl+click selections"
-                  ).pack(side="left", padx=4)
-        self._tip(ttk.Button(options, text="Table cell…",
+                  ).grid(row=1, column=0, sticky="w", pady=(6, 0))
+        self._tip(ttk.Button(options, text="Table cell…", width=12,
                              command=self.open_table_cell),
                   "Edit or insert code next to a paragraph inside a table"
-                  ).pack(side="left", padx=4)
+                  ).grid(row=1, column=1, sticky="w", padx=(6, 0), pady=(6, 0))
 
         wrap = ttk.Frame(f)
         wrap.pack(fill="both", expand=True)
         self.preview = tk.Text(wrap, wrap="word", font=("TkDefaultFont", 9),
-                               height=8, padx=6, pady=4, cursor="hand2")
+                               height=7, padx=6, pady=4, cursor="hand2")
         sb = ttk.Scrollbar(wrap, orient="vertical", command=self.preview.yview)
         self.preview.configure(yscrollcommand=sb.set)
         self.preview.pack(side="left", fill="both", expand=True)
@@ -589,38 +597,54 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
                   foreground="#666666").grid(row=1, column=3, columnspan=3,
                                              sticky="w", padx=(12, 0), pady=(6, 0))
         ttk.Button(f, text="Export preset", command=self.export_preset
-                   ).grid(row=2, column=0, sticky="w", pady=(6, 0))
+                   ).grid(row=2, column=0, sticky="w", pady=(6, 0), padx=(0, 6))
         ttk.Button(f, text="Import preset", command=self.import_preset
-                   ).grid(row=2, column=1, sticky="w", pady=(6, 0))
+                   ).grid(row=2, column=1, sticky="w", pady=(6, 0), padx=(0, 6))
         ttk.Button(f, text="Reset settings", command=self.reset_settings
-                   ).grid(row=2, column=2, sticky="w", pady=(6, 0), padx=(12, 0))
+                   ).grid(row=2, column=2, sticky="w", pady=(6, 0))
 
     def _build_output_frame(self, parent):
         f = ttk.LabelFrame(parent, text=" 5 · Output ", padding=6)
         f.pack(fill="x", pady=(8, 0))
 
+        left = ttk.Frame(f)
+        left.pack(side="left", fill="x", expand=True)
+        right = ttk.Frame(f)
+        right.pack(side="right", fill="y", padx=(18, 0))
+
         self.mode_var = tk.StringVar(value="backup")
-        ttk.Radiobutton(f, text="Overwrite document",
-                        variable=self.mode_var, value="backup").grid(row=0, column=0, sticky="w")
+        ttk.Radiobutton(left, text="Overwrite document",
+                        variable=self.mode_var, value="backup"
+                        ).grid(row=0, column=0, sticky="w")
         self.backup_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(f, text="Create .bak backup", variable=self.backup_var
+        ttk.Checkbutton(left, text="Create .bak backup", variable=self.backup_var
                         ).grid(row=0, column=1, sticky="w", padx=(18, 0))
-        self.status = tk.StringVar(value="Ready — choose a document and paste or load some code.")
-        self.status_label = self._tip(
-            ttk.Label(f, textvariable=self.status, anchor="w", wraplength=320,
-                      relief="sunken", padding=3, foreground="#444444"),
-            "Latest status message — click Log… for the full session history"
-        )
-        self.status_label.grid(row=0, column=2, sticky="ew", padx=(18, 6))
-        self._tip(ttk.Button(f, text="Log…", command=self.show_log),
-                  "Open the full session log with Clear and Copy buttons"
-                  ).grid(row=0, column=3, sticky="w")
-        ttk.Radiobutton(f, text="Save as:",
-                        variable=self.mode_var, value="saveas").grid(row=1, column=0, sticky="w")
+        ttk.Radiobutton(left, text="Save as:",
+                        variable=self.mode_var, value="saveas"
+                        ).grid(row=1, column=0, sticky="w")
         self.out_var = tk.StringVar()
-        ttk.Entry(f, textvariable=self.out_var).grid(row=1, column=1, sticky="ew", padx=6)
-        ttk.Button(f, text="Browse…", command=self.browse_out).grid(row=1, column=2)
-        f.columnconfigure(1, weight=1)
+        ttk.Entry(left, textvariable=self.out_var
+                  ).grid(row=1, column=1, sticky="ew", padx=(6, 6))
+        ttk.Button(left, text="Browse…", command=self.browse_out
+                   ).grid(row=1, column=2, sticky="w")
+        left.columnconfigure(1, weight=1)
+
+        self.status = tk.StringVar(value="Ready — choose a document and paste or load some code.")
+        self.status_text = tk.Text(right, height=2, width=40, wrap="word",
+                                   font=("TkDefaultFont", 9), padx=5, pady=3,
+                                   background="#f7f7f7", relief="sunken")
+        self.status_text.configure(state="disabled")
+        self._tip(self.status_text,
+                  "Latest status message — use Log… for the full session history"
+                  ).grid(row=0, column=0, columnspan=2, sticky="ew")
+        self._tip(ttk.Button(right, text="Log…", command=self.show_log),
+                  "Open the full session log with Clear and Copy buttons"
+                  ).grid(row=1, column=0, sticky="w", pady=(6, 0))
+        self.page_preview_btn = self._tip(
+            ttk.Button(right, text="Page preview", command=self.open_page_preview),
+            "Render the document pages through LibreOffice")
+        self.page_preview_btn.grid(row=1, column=1, sticky="w", padx=(6, 0), pady=(6, 0))
+        right.columnconfigure(0, weight=1)
 
     def _build_bottom(self):
         f = ttk.Frame(self, padding=(12, 4, 12, 6))
@@ -628,18 +652,18 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         self.insert_btn = self._tip(
             ttk.Button(f, text="Insert code", command=self.insert),
             "Insert the code box at the chosen paragraph (before or after)")
-        self.insert_btn.pack(side="left")
-        self._tip(ttk.Button(f, text="Structured text…",
-                             command=self.open_structured),
-                  "Add headings and numbered lists, or edit the selected paragraph"
-                  ).pack(side="left", padx=6)
+        self.insert_btn.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        self.structured_btn = self._tip(
+            ttk.Button(f, text="Structured text…", command=self.open_structured),
+            "Add headings and numbered lists, or edit the selected paragraph")
+        self.structured_btn.grid(row=0, column=1, sticky="ew", padx=(0, 6))
         self.save_btn = self._tip(ttk.Button(f, text="Save", command=self.save),
                                   "Save the current result to its output path (Ctrl+S)")
-        self.save_btn.pack(side="left")
+        self.save_btn.grid(row=0, column=2, sticky="ew", padx=(0, 6))
         self.saveas_btn = self._tip(
             ttk.Button(f, text="Save As…", command=self.save_as),
             "Save a copy of the current document to a new file (Ctrl+Shift+S)")
-        self.saveas_btn.pack(side="left", padx=6)
+        self.saveas_btn.grid(row=0, column=3, sticky="ew", padx=(0, 6))
 
         self.more_menu = tk.Menu(self, tearoff=0)
         self.menu_index = {}
@@ -658,12 +682,16 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         for label, command, key in entries:
             self.more_menu.add_command(label=label, command=command)
             self.menu_index[key] = self.more_menu.index("end")
-        self._tip(ttk.Menubutton(f, text="More…", menu=self.more_menu),
-                  "More actions: Preview colors, Refresh, Undo/Redo, Open the result, "
-                  "Restore, Replace, Page preview, Help, About"
-                  ).pack(side="left")
-        self._tip(ttk.Button(f, text="Quit", command=self.destroy),
-                  "Close the tool").pack(side="left", padx=6)
+        self.more_btn = self._tip(
+            ttk.Menubutton(f, text="More…", menu=self.more_menu),
+            "More actions: Preview colors, Refresh, Undo/Redo, Open the result, "
+            "Restore, Replace, Help, About")
+        self.more_btn.grid(row=0, column=4, sticky="ew", padx=(0, 6))
+        self.quit_btn = self._tip(ttk.Button(f, text="Quit", command=self.destroy),
+                                  "Close the tool")
+        self.quit_btn.grid(row=0, column=5, sticky="ew")
+        for column in range(6):
+            f.columnconfigure(column, weight=1)
 
     def _output_target(self):
         return self.out_var.get().strip() if self.mode_var.get() == "saveas" else None
