@@ -1,0 +1,34 @@
+language: en-US
+
+reviews:
+  profile: thorough
+  request_changes_workflow: false
+  high_level_summary: true
+  poem: false
+  review_status: true
+  collapse_walkthrough: true
+
+  auto_review:
+    enabled: true
+    drafts: false
+
+  path_instructions:
+    - path: "insert_highlighted_code.py"
+      instructions: >
+        Focus on DOCX correctness: ZIP/XML validity, atomic writes, backup
+        retention, numbering definitions, and cross-platform path handling.
+        Flag any write that could corrupt an existing document.
+    - path: "insert_code_gui.py"
+      instructions: >
+        Focus on Tkinter correctness, cross-platform behavior, low cognitive
+        load, and consistency between button labels, tooltips, and README.
+        Flag clipped controls or actions that conflict with the empty-start
+        preference.
+    - path: "tests/**"
+      instructions: >
+        Check that GUI tests skip cleanly when Tk is unavailable and that no
+        test depends on local absolute paths.
+    - path: "README.md"
+      instructions: >
+        Verify that screenshots have accurate captions and that descriptions
+        match the current UI labels and behaviour.

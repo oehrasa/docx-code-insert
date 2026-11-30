@@ -20,6 +20,10 @@ and keep every change recoverable. Built for lab reports edited in LibreOffice.
 
 <img width="750" src="docs/main-preview.png" alt="Main window with heading badges" align="center">
 
+*Main window — the right pane is the plain-text document preview. Paragraph 21 is
+selected; its red `[H4 · N7]` badge means Heading 4 on numbering list 7. The
+bottom bar shows only primary actions; secondary tools are in **More…**.*
+
 ## Features
 
 - Paste code into a text box, or load/drop a file; 16 programming languages supported
@@ -41,7 +45,15 @@ and keep every change recoverable. Built for lab reports edited in LibreOffice.
 
 <img width="600" src="docs/structured-dialog.png" alt="Structured text dialog" align="center">
 
+*Structured text dialog — the selected paragraph is prefilled in Edit mode.
+Switch to Insert mode to add rows; each row sets Text, Style, Numbering and
+Level, then **Apply** sends them to the main window for saving.*
+
 <img width="750" src="docs/folded-code.png" alt="Folded code block" align="center">
+
+*Folded preview — with **Fold code blocks** enabled, the inserted 27-line Python
+block collapses to a single clickable line. Click `[CODE BLOCK · 27 lines]` to
+expand it again.*
 
 ## Quick start
 

@@ -155,6 +155,7 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         self._on_theme()
         self.font_var.set(saved.get("font", default_font()))
         self.lang_var.set(saved.get("language", "python"))
+        self.place_var.set(saved.get("placement", "after"))
         self.size_var.set(str(saved.get("size", 10)))
         if saved.get("background"):
             self.bg_var.set(saved["background"])
@@ -168,9 +169,9 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         self._restore_view(saved)
 
         # Persist changes made after startup.
-        for var in (self.theme_var, self.font_var, self.lang_var, self.size_var,
-                    self.bg_var, self.mode_var, self.backup_var, self.out_var,
-                    self.fold_var, self.skip_var):
+        for var in (self.theme_var, self.font_var, self.lang_var, self.place_var,
+                    self.size_var, self.bg_var, self.mode_var, self.backup_var,
+                    self.out_var, self.fold_var, self.skip_var):
             var.trace_add("write", lambda *_: self.save_settings())
         self._settings_ready = True
 
@@ -497,6 +498,7 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
             "theme": self.theme_var.get(),
             "font": self.font_var.get(),
             "language": self.lang_var.get(),
+            "placement": self.place_var.get(),
             "size": self.size_var.get(),
             "background": self.bg_var.get(),
             "mode": self.mode_var.get(),
@@ -577,6 +579,7 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
             "theme": self.theme_var.get(),
             "font": self.font_var.get(),
             "language": self.lang_var.get(),
+            "placement": self.place_var.get(),
             "size": self.size_var.get(),
             "background": self.bg_var.get(),
             "mode": self.mode_var.get(),
@@ -611,6 +614,8 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
                 self.font_var.set(data["font"])
             if data.get("language") in LANGUAGES:
                 self.lang_var.set(data["language"])
+            if data.get("placement") in ("after", "before"):
+                self.place_var.set(data["placement"])
             if str(data.get("size", "")).isdigit():
                 self.size_var.set(str(data["size"]))
             if re.fullmatch(r"[0-9A-Fa-f]{6}", str(data.get("background", ""))):
@@ -1377,6 +1382,7 @@ class StructuredDialog(tk.Toplevel):
         self.info = info or {}
         self.style_info = style_info or {}
         self.row_frames = []
+        self.tooltips = {}
         self.title("Structured text — headings and lists")
         self.geometry("740x560")
         self.minsize(640, 430)
@@ -1384,6 +1390,11 @@ class StructuredDialog(tk.Toplevel):
         self._build()
         self.add_row({"style": "Normal", "numbering": "A) B) C)", "level": "1"})
         self._apply_mode()
+
+    def _tip(self, widget, text):
+        self.tooltips[widget] = text
+        Tooltip(widget, text)
+        return widget
 
     def _build(self):
         ttk.Label(self, text="Edit the paragraph you selected, or insert new paragraphs "
@@ -1393,12 +1404,16 @@ class StructuredDialog(tk.Toplevel):
         mode_bar = ttk.Frame(self)
         mode_bar.pack(fill="x", padx=12)
         self.mode_var = tk.StringVar(value="edit")
-        ttk.Radiobutton(mode_bar, text="Edit selected paragraph",
-                        variable=self.mode_var, value="edit",
-                        command=self._apply_mode).pack(side="left")
-        ttk.Radiobutton(mode_bar, text="Insert new paragraphs",
-                        variable=self.mode_var, value="insert",
-                        command=self._apply_mode).pack(side="left", padx=12)
+        self._tip(ttk.Radiobutton(mode_bar, text="Edit selected paragraph",
+                                  variable=self.mode_var, value="edit",
+                                  command=self._apply_mode),
+                  "Restyle or rewrite the paragraph you clicked in the preview"
+                  ).pack(side="left")
+        self._tip(ttk.Radiobutton(mode_bar, text="Insert new paragraphs",
+                                  variable=self.mode_var, value="insert",
+                                  command=self._apply_mode),
+                  "Add rows as new paragraphs at the chosen insertion point"
+                  ).pack(side="left", padx=12)
 
         style_bar = ttk.LabelFrame(self, text=" Text style ", padding=6)
         style_bar.pack(fill="x", padx=12)
@@ -1407,31 +1422,40 @@ class StructuredDialog(tk.Toplevel):
                      "Calibri", "Arial"]
         ttk.Label(style_bar, text="Body font:").grid(row=0, column=0, sticky="w", padx=(0, 5))
         self.font_var = tk.StringVar(value=self.parent_app.font_var.get() or default_font())
-        ttk.Combobox(style_bar, textvariable=self.font_var, width=20,
-                     values=font_list).grid(row=0, column=1)
+        self._tip(ttk.Combobox(style_bar, textvariable=self.font_var, width=20,
+                               values=font_list),
+                  "Font used for body/list rows").grid(row=0, column=1)
         ttk.Label(style_bar, text="Size (pt):").grid(row=0, column=2, sticky="w", padx=(14, 5))
         self.size_var = tk.StringVar(value=self.parent_app.size_var.get())
-        ttk.Spinbox(style_bar, from_=8, to=24, textvariable=self.size_var, width=5
-                    ).grid(row=0, column=3)
+        self._tip(ttk.Spinbox(style_bar, from_=8, to=24, textvariable=self.size_var, width=5),
+                  "Font size in points for body/list rows").grid(row=0, column=3)
         self.bold_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(style_bar, text="Bold headings", variable=self.bold_var
-                        ).grid(row=0, column=4, sticky="w", padx=(14, 0))
+        self._tip(ttk.Checkbutton(style_bar, text="Bold headings", variable=self.bold_var),
+                  "Make heading rows bold").grid(row=0, column=4, sticky="w", padx=(14, 0))
 
         ttk.Label(style_bar, text="Heading font:").grid(row=1, column=0, sticky="w", padx=(0, 5), pady=(6, 0))
         self.heading_font_var = tk.StringVar(value="")
-        ttk.Combobox(style_bar, textvariable=self.heading_font_var, width=20,
-                     values=font_list).grid(row=1, column=1, pady=(6, 0))
+        self._tip(ttk.Combobox(style_bar, textvariable=self.heading_font_var, width=20,
+                               values=font_list),
+                  "Fallback font for headings when not matching the document style"
+                  ).grid(row=1, column=1, pady=(6, 0))
         ttk.Label(style_bar, text="Size (pt):").grid(row=1, column=2, sticky="w", padx=(14, 5), pady=(6, 0))
         self.heading_size_var = tk.StringVar(value="")
-        ttk.Spinbox(style_bar, from_=8, to=24, textvariable=self.heading_size_var, width=5
-                    ).grid(row=1, column=3, pady=(6, 0))
+        self._tip(ttk.Spinbox(style_bar, from_=8, to=24,
+                              textvariable=self.heading_size_var, width=5),
+                  "Fallback heading size in points"
+                  ).grid(row=1, column=3, pady=(6, 0))
         self.use_style_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(style_bar, text="Match heading style", variable=self.use_style_var
-                        ).grid(row=1, column=4, sticky="w", padx=(14, 0), pady=(6, 0))
+        self._tip(ttk.Checkbutton(style_bar, text="Match heading style",
+                                  variable=self.use_style_var),
+                  "Use the document's Heading style font and size (e.g. Heading 4 = 13 pt)"
+                  ).grid(row=1, column=4, sticky="w", padx=(14, 0), pady=(6, 0))
 
         ttk.Label(style_bar, text="Color:").grid(row=2, column=0, sticky="w", padx=(0, 5), pady=(6, 0))
         self.color_var = tk.StringVar(value="")
-        ttk.Entry(style_bar, textvariable=self.color_var, width=12).grid(row=2, column=1, sticky="w", pady=(6, 0))
+        self._tip(ttk.Entry(style_bar, textvariable=self.color_var, width=12),
+                  "Optional text colour as six hex digits, without #"
+                  ).grid(row=2, column=1, sticky="w", pady=(6, 0))
         ttk.Label(style_bar, text="optional hex, no #", foreground="#666666"
                   ).grid(row=2, column=2, columnspan=3, sticky="w", padx=(10, 0), pady=(6, 0))
 
@@ -1458,10 +1482,15 @@ class StructuredDialog(tk.Toplevel):
 
         buttons = ttk.Frame(self)
         buttons.pack(fill="x", padx=12, pady=(4, 10))
-        self.add_btn = ttk.Button(buttons, text="Add row", command=self.add_row)
+        self.add_btn = self._tip(ttk.Button(buttons, text="Add row",
+                                            command=self.add_row),
+                                 "Add another paragraph row")
         self.add_btn.pack(side="left")
-        ttk.Button(buttons, text="Apply", command=self.insert).pack(side="left", padx=8)
-        ttk.Button(buttons, text="Cancel", command=self.destroy).pack(side="left")
+        self._tip(ttk.Button(buttons, text="Apply", command=self.insert),
+                  "Apply this edit or these insertions; save from the main window"
+                  ).pack(side="left", padx=8)
+        self._tip(ttk.Button(buttons, text="Cancel", command=self.destroy),
+                  "Close without applying").pack(side="left")
 
     def _apply_mode(self):
         editing = self.mode_var.get() == "edit"
@@ -1494,14 +1523,19 @@ class StructuredDialog(tk.Toplevel):
         text = ttk.Entry(f, width=36)
         text.insert(0, values.get("text", ""))
         text.pack(side="left", padx=4)
-        style = ttk.Combobox(f, values=self.styles, width=14, state="readonly")
+        style = self._tip(ttk.Combobox(f, values=self.styles, width=14,
+                                       state="readonly"),
+                          "Paragraph style: Normal or a heading style from the document")
         style.set(values.get("style", "Normal"))
         style.pack(side="left", padx=4)
-        numbering = ttk.Combobox(f, values=[label for label, _ in NUMBERING_LABELS],
-                                 width=16, state="readonly")
+        numbering = self._tip(
+            ttk.Combobox(f, values=[label for label, _ in NUMBERING_LABELS],
+                         width=16, state="readonly"),
+            "Numbering format: None, Keep existing, Continue previous, or a list style")
         numbering.set(values.get("numbering", "None"))
         numbering.pack(side="left", padx=4)
-        level = ttk.Spinbox(f, from_=1, to=4, width=4)
+        level = self._tip(ttk.Spinbox(f, from_=1, to=4, width=4),
+                          "List level 1–4")
         level.set(values.get("level", "1"))
         level.pack(side="left", padx=4)
         ttk.Button(f, text="×", width=3, command=lambda: self.remove_row(f)).pack(side="left")
