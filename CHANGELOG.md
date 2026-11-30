@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.12.2
+
+- Fixed the tooltip corner flash by creating the tooltip window hidden and only
+  showing it after its position has been clamped to the screen.
+
+## 1.12.1
+
+- Reverted: delayed tooltip positioning did not fix the corner flash.
+
 ## 1.12.0
 
 - Moved the status/log control into **Output**, beside **Create .bak backup**, with a full session log dialog (Clear / Copy).
