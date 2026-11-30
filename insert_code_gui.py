@@ -8,6 +8,7 @@ Requires: pip install lxml pygments tkinterdnd2
 (tkinter is built into Python; tkinterdnd2 enables file drag & drop)
 """
 import ast
+import datetime
 import json
 import os
 import platform
@@ -80,6 +81,8 @@ def default_font():
     return "DejaVu Sans Mono"
 
 
+VERSION = "1.12.0"
+
 LANGUAGES = ["python", "c", "cpp", "java", "javascript", "typescript",
              "html", "css", "sql", "bash", "json", "xml", "ruby",
              "php", "go", "rust"]
@@ -107,12 +110,22 @@ class Tooltip:
             return
         self.window = tk.Toplevel(self.widget)
         self.window.wm_overrideredirect(True)
+        label = tk.Label(self.window, text=self.text, justify="left",
+                         wraplength=320, background="#ffffe0", relief="solid",
+                         borderwidth=1, font=("TkDefaultFont", 9), padx=5, pady=3)
+        label.pack()
+        self.window.update_idletasks()
         x = getattr(event, "x_root", self.widget.winfo_rootx()) + 16
         y = getattr(event, "y_root", self.widget.winfo_rooty()) + 18
+        width = self.window.winfo_reqwidth()
+        height = self.window.winfo_reqheight()
+        screen_x = self.widget.winfo_screenwidth()
+        screen_y = self.widget.winfo_screenheight()
+        if x + width > screen_x:
+            x = max(0, screen_x - width - 4)
+        if y + height > screen_y:
+            y = max(0, screen_y - height - 4)
         self.window.wm_geometry("+%d+%d" % (x, y))
-        tk.Label(self.window, text=self.text, justify="left",
-                 background="#ffffe0", relief="solid", borderwidth=1,
-                 font=("TkDefaultFont", 9), padx=5, pady=3).pack()
 
     def hide(self, event=None):
         if self.window is not None:
@@ -141,6 +154,7 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         self.expanded_blocks = set()  # blocks forced open while folding is on
         self.history = []             # snapshots for Undo
         self.redo_stack = []          # snapshots for Redo
+        self.log_history = []         # timestamped status messages
         self.tooltips = {}            # widget -> help text
         self._settings_ready = False
         self._syntax_after = None
@@ -164,6 +178,11 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         self.skip_var.set(bool(saved.get("hide_blanks", False)))
         self.fold_var.set(bool(saved.get("fold", False)))
         self.rebuild_preview()
+        try:
+            self.preview_zoom_var.set(int(saved.get("preview_zoom", 9)))
+        except (TypeError, ValueError):
+            self.preview_zoom_var.set(9)
+        self._apply_preview_zoom()
         self._last_doc_dir = saved.get("last_doc_dir") or None
         self._last_code_dir = saved.get("last_code_dir") or None
         self._restore_view(saved)
@@ -171,8 +190,10 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         # Persist changes made after startup.
         for var in (self.theme_var, self.font_var, self.lang_var, self.place_var,
                     self.size_var, self.bg_var, self.mode_var, self.backup_var,
-                    self.out_var, self.fold_var, self.skip_var):
+                    self.out_var, self.fold_var, self.skip_var,
+                    self.preview_zoom_var):
             var.trace_add("write", lambda *_: self.save_settings())
+        self.status.trace_add("write", lambda *_: self._on_status_changed())
         self._settings_ready = True
 
         if DND_AVAILABLE:
@@ -185,6 +206,7 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
                 ("<Control-f>", lambda e: self._focus_search())):
             self.bind(sequence, command)
         self._schedule_syntax_check()
+        self._update_action_states()
 
     def _restore_view(self, saved):
         geometry = saved.get("geometry")
@@ -207,6 +229,111 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         self.tooltips[widget] = text
         Tooltip(widget, text)
         return widget
+
+    def _on_status_changed(self):
+        message = self.status.get().strip()
+        if not message:
+            return
+        stamp = datetime.datetime.now().strftime("%H:%M:%S")
+        self.log_history.append("%s  %s" % (stamp, message))
+        self._update_action_states()
+
+    def show_log(self):
+        top = tk.Toplevel(self)
+        top.title("Session log")
+        top.geometry("700x360")
+        top.transient(self)
+        frame = ttk.Frame(top, padding=10)
+        frame.pack(fill="both", expand=True)
+        top.log_text = tk.Text(frame, wrap="word", font=("TkDefaultFont", 9))
+        sb = ttk.Scrollbar(frame, orient="vertical", command=top.log_text.yview)
+        top.log_text.configure(yscrollcommand=sb.set)
+        top.log_text.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        top.log_text.insert("1.0", "\n".join(self.log_history))
+        top.log_text.configure(state="disabled")
+
+        bar = ttk.Frame(top, padding=10)
+        bar.pack(fill="x")
+
+        def clear():
+            self.log_history.clear()
+            self.status.set("Log cleared")
+            top.log_text.configure(state="normal")
+            top.log_text.delete("1.0", "end")
+            top.log_text.insert("1.0", "\n".join(self.log_history))
+            top.log_text.configure(state="disabled")
+
+        def copy():
+            self.clipboard_clear()
+            self.clipboard_append("\n".join(self.log_history))
+
+        top.clear_log = clear
+        top.copy_log = copy
+        ttk.Button(bar, text="Clear", command=clear).pack(side="left")
+        ttk.Button(bar, text="Copy", command=copy).pack(side="left", padx=8)
+        ttk.Button(bar, text="Close", command=top.destroy).pack(side="left")
+
+    def change_preview_zoom(self, delta):
+        value = max(7, min(14, self.preview_zoom_var.get() + delta))
+        self.preview_zoom_var.set(value)
+        self._apply_preview_zoom()
+
+    def _apply_preview_zoom(self):
+        if not hasattr(self, "preview"):
+            return
+        size = max(7, min(14, self.preview_zoom_var.get()))
+        self.preview.configure(font=("TkDefaultFont", size))
+        self.preview.tag_configure("gutter", foreground="#888888",
+                                   font=("TkDefaultFont", size))
+        self.preview.tag_configure("image", foreground="#8a5000",
+                                   font=("TkDefaultFont", size, "bold"))
+        self.preview.tag_configure("blank", foreground="#aaaaaa",
+                                   font=("TkDefaultFont", size, "italic"))
+        self.preview.tag_configure("code", foreground="#1a5fb4",
+                                   font=("TkDefaultFont", size, "bold"))
+        for tag in ("match", "current", "multi"):
+            self.preview.tag_configure(tag, font=("TkDefaultFont", size))
+
+    def show_about(self):
+        top = tk.Toplevel(self)
+        top.title("About — Insert Highlighted Code")
+        top.geometry("420x220")
+        top.transient(self)
+        top.about_text = tk.Text(top, wrap="word", padx=14, pady=14,
+                                 font=("TkDefaultFont", 10))
+        top.about_text.insert(
+            "1.0",
+            "Insert Highlighted Code into DOCX\n"
+            "Version %s\n\n"
+            "Cross-platform editor for lab reports: highlighted code blocks,\n"
+            "headings and lists, table cells, backups and undo/redo.\n\n"
+            "MIT License — see LICENSE." % VERSION)
+        top.about_text.configure(state="disabled")
+        top.about_text.pack(fill="both", expand=True)
+        ttk.Button(top, text="Close", command=top.destroy).pack(pady=8)
+
+    def _update_action_states(self):
+        doc = self.doc_var.get().strip()
+        has_doc = bool(doc) and os.path.isfile(doc)
+        has_code = bool(self.code_text.get("1.0", "end-1c").strip())
+
+        def state(widget, enabled):
+            widget.configure(state="normal" if enabled else "disabled")
+
+        state(self.insert_btn, has_doc and has_code)
+        state(self.save_btn, has_doc)
+        state(self.saveas_btn, has_doc)
+        for key, enabled in (
+                ("refresh", has_doc),
+                ("open", has_doc),
+                ("preview", has_code),
+                ("undo", bool(self.history)),
+                ("redo", bool(self.redo_stack)),
+                ("restore", bool(has_doc and os.path.isfile(doc + ".bak"))),
+        ):
+            self.more_menu.entryconfigure(
+                self.menu_index[key], state="normal" if enabled else "disabled")
 
     def _focus_search(self):
         if getattr(self, "search_entry", None) is not None:
@@ -315,6 +442,14 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         self._tip(ttk.Button(bar, text="▶", width=3,
                              command=lambda: self.find_next(1)),
                   "Next match").pack(side="left")
+
+        self.preview_zoom_var = tk.IntVar(value=9)
+        self._tip(ttk.Button(bar, text="-", width=2,
+                             command=lambda: self.change_preview_zoom(-1)),
+                  "Make the preview text smaller").pack(side="left", padx=(12, 2))
+        self._tip(ttk.Button(bar, text="+", width=2,
+                             command=lambda: self.change_preview_zoom(1)),
+                  "Make the preview text larger").pack(side="left")
 
         controls = ttk.Frame(f)
         controls.pack(fill="x", pady=(0, 6))
@@ -432,6 +567,16 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         self.backup_var = tk.BooleanVar(value=True)
         ttk.Checkbutton(f, text="Create .bak backup", variable=self.backup_var
                         ).grid(row=0, column=1, sticky="w", padx=(18, 0))
+        self.status = tk.StringVar(value="Ready — choose a document and paste or load some code.")
+        self.status_label = self._tip(
+            ttk.Label(f, textvariable=self.status, anchor="w", wraplength=320,
+                      relief="sunken", padding=3, foreground="#444444"),
+            "Latest status message — click Log… for the full session history"
+        )
+        self.status_label.grid(row=0, column=2, sticky="ew", padx=(18, 6))
+        self._tip(ttk.Button(f, text="Log…", command=self.show_log),
+                  "Open the full session log with Clear and Copy buttons"
+                  ).grid(row=0, column=3, sticky="w")
         ttk.Radiobutton(f, text="Save as:",
                         variable=self.mode_var, value="saveas").grid(row=1, column=0, sticky="w")
         self.out_var = tk.StringVar()
@@ -442,43 +587,45 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
     def _build_bottom(self):
         f = ttk.Frame(self, padding=(12, 4, 12, 6))
         f.pack(side="bottom", fill="x")
-        self._tip(ttk.Button(f, text="Insert code", command=self.insert),
-                  "Insert the code box at the chosen paragraph (before or after)"
-                  ).pack(side="left")
+        self.insert_btn = self._tip(
+            ttk.Button(f, text="Insert code", command=self.insert),
+            "Insert the code box at the chosen paragraph (before or after)")
+        self.insert_btn.pack(side="left")
         self._tip(ttk.Button(f, text="Structured text…",
                              command=self.open_structured),
                   "Add headings and numbered lists, or edit the selected paragraph"
                   ).pack(side="left", padx=6)
-        self._tip(ttk.Button(f, text="Save", command=self.save),
-                  "Save the current result to its output path (Ctrl+S)"
-                  ).pack(side="left")
-        self._tip(ttk.Button(f, text="Save As…", command=self.save_as),
-                  "Save a copy of the current document to a new file (Ctrl+Shift+S)"
-                  ).pack(side="left", padx=6)
+        self.save_btn = self._tip(ttk.Button(f, text="Save", command=self.save),
+                                  "Save the current result to its output path (Ctrl+S)")
+        self.save_btn.pack(side="left")
+        self.saveas_btn = self._tip(
+            ttk.Button(f, text="Save As…", command=self.save_as),
+            "Save a copy of the current document to a new file (Ctrl+Shift+S)")
+        self.saveas_btn.pack(side="left", padx=6)
 
         self.more_menu = tk.Menu(self, tearoff=0)
-        for label, command in (
-                ("Preview colors", self.preview_colors),
-                ("Refresh", self.reload_document),
-                ("Undo", self.undo),
-                ("Redo", self.redo),
-                ("Restore .bak", self.restore_backup),
-                ("Replace…", self.open_replace),
-                ("Open result", self.open_result_action),
-                ("Page preview", self.open_page_preview),
-                ("Help / shortcuts", self.show_help),
-        ):
+        self.menu_index = {}
+        entries = (
+                ("Preview colors", self.preview_colors, "preview"),
+                ("Refresh", self.reload_document, "refresh"),
+                ("Undo", self.undo, "undo"),
+                ("Redo", self.redo, "redo"),
+                ("Restore .bak", self.restore_backup, "restore"),
+                ("Replace…", self.open_replace, "replace"),
+                ("Open result", self.open_result_action, "open"),
+                ("Page preview", self.open_page_preview, "pages"),
+                ("Help / shortcuts", self.show_help, "help"),
+                ("About…", self.show_about, "about"),
+        )
+        for label, command, key in entries:
             self.more_menu.add_command(label=label, command=command)
+            self.menu_index[key] = self.more_menu.index("end")
         self._tip(ttk.Menubutton(f, text="More…", menu=self.more_menu),
                   "More actions: Preview colors, Refresh, Undo/Redo, Open the result, "
-                  "Restore, Replace, Page preview, Help"
+                  "Restore, Replace, Page preview, Help, About"
                   ).pack(side="left")
         self._tip(ttk.Button(f, text="Quit", command=self.destroy),
                   "Close the tool").pack(side="left", padx=6)
-
-        self.status = tk.StringVar(value="Ready — choose a document and paste or load some code.")
-        ttk.Label(f, textvariable=self.status, anchor="w", relief="sunken", padding=4
-                  ).pack(side="right", fill="x", expand=True)
 
     def _output_target(self):
         return self.out_var.get().strip() if self.mode_var.get() == "saveas" else None
@@ -499,6 +646,7 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
             "font": self.font_var.get(),
             "language": self.lang_var.get(),
             "placement": self.place_var.get(),
+            "preview_zoom": self.preview_zoom_var.get(),
             "size": self.size_var.get(),
             "background": self.bg_var.get(),
             "mode": self.mode_var.get(),
@@ -580,6 +728,7 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
             "font": self.font_var.get(),
             "language": self.lang_var.get(),
             "placement": self.place_var.get(),
+            "preview_zoom": self.preview_zoom_var.get(),
             "size": self.size_var.get(),
             "background": self.bg_var.get(),
             "mode": self.mode_var.get(),
@@ -803,11 +952,13 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         self.code_text.delete("1.0", "end")
         self.code_source.set("Source: none")
         self._schedule_syntax_check()
+        self._update_action_states()
 
     def _on_code_edited(self, event=None):
-        if self.code_source.get().startswith("Source: nothing"):
+        if self.code_source.get().startswith("Source: none"):
             self.code_source.set("Source: pasted here")
         self._schedule_syntax_check()
+        self._update_action_states()
 
     def _schedule_syntax_check(self):
         if self._syntax_after is not None:

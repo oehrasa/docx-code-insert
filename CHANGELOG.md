@@ -1,0 +1,41 @@
+# Changelog
+
+## 1.12.0
+
+- Moved the status/log control into **Output**, beside **Create .bak backup**, with a full session log dialog (Clear / Copy).
+- Added action-state awareness: Insert, Save, Save As and More… entries disable when unavailable.
+- Added preview font zoom (`−` / `+`) and persisted it in settings.
+- Added tooltips to the structured-text dialog and wrapped tooltips to the screen.
+- Added **About…** with the application version.
+- Refreshed README screenshots and added captions describing each image.
+
+## 1.11.1
+
+- Corrected the README tooltip wording and made GUI tests skip cleanly when Tk cannot start.
+
+## 1.11.0
+
+- Reduced bottom-bar clutter with a **More…** menu.
+- Added before/after insertion, Open result, Redo, Help popup and main-control tooltips.
+
+## 1.10.0
+
+- Added CLI style options, undo history rebuilt from backups and Reset settings.
+
+## 1.9.0
+
+- Added in-repo pytest suite, Windows/Linux CI, table-cell support and split-run find/replace.
+
+## 1.8.0
+
+- Added window-view persistence, language selector, style presets and opt-in page preview.
+
+## 1.7.0
+
+- Added backup browser, Ctrl+click multi-select styling and find/replace.
+
+## 1.6.0 and earlier
+
+- Code insertion/editing, structured text dialog, heading numbering repair,
+  atomic writes, timestamped backups and the original GUI/CLI.
+

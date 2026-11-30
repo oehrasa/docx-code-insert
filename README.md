@@ -20,9 +20,11 @@ and keep every change recoverable. Built for lab reports edited in LibreOffice.
 
 <img width="750" src="docs/main-preview.png" alt="Main window with heading badges" align="center">
 
-*Main window — the right pane is the plain-text document preview. Paragraph 21 is
-selected; its red `[H4 · N7]` badge means Heading 4 on numbering list 7. The
-bottom bar shows only primary actions; secondary tools are in **More…**.*
+*Main window — the right pane is the plain-text document preview with `− / +`
+font zoom. Paragraph 21 is selected; its red `[H4 · N7]` badge means Heading 4 on
+numbering list 7. The latest status message sits in **Output** beside
+**Create .bak backup**; **Log…** opens the full session log. The bottom bar keeps
+only primary actions; secondary tools are in **More…**.*
 
 ## Features
 
@@ -37,7 +39,8 @@ bottom bar shows only primary actions; secondary tools are in **More…**.*
 - Find/replace text across the document, including phrases split across coloured runs
 - Table-cell paragraphs can be edited or receive code via **Table cell…**
 - Ctrl+S save, Ctrl+Shift+S save as, Ctrl+R refresh, Ctrl+F find
-- Undo/Redo, Open result, Help popup and tooltips on the main controls
+- Undo/Redo, Open result, Help/About and tooltips across the main and dialog controls
+- Session log with Clear/Copy, plus preview font zoom
 - Opt-in page preview rendered through headless LibreOffice
 - Timestamped backups are kept; Undo, Redo and Restore are always available
 - Style presets can be exported/imported as JSON
@@ -104,7 +107,10 @@ for headings and lists, **Save** / **Save As…** to write the result.
 - **More… menu:** Preview colors, Refresh, Undo/Redo, Restore, Replace, Open
   result, Page preview and Help. The bottom bar keeps only primary actions.
 - **Tooltips / Help:** hover a control for a short explanation, or open
-  **More… → Help / shortcuts** for the full list.
+  **More… → Help / shortcuts** / **About…** for the full list and version.
+- **Log:** the latest message appears in **Output**; **Log…** opens the full
+  session history with **Clear** and **Copy**.
+- **Preview zoom:** use the `−` / `+` buttons next to Find; the size is remembered.
 - **Presets:** **Export preset** / **Import preset** save and load theme, font,
   language, size, background and backup mode as JSON.
 - **Table cells:** **Table cell…** lists every paragraph inside tables; insert
