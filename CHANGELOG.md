@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.12.5
+
+- Added an IDLE-like live syntax-highlighted editor with line numbers and current-line highlight.
+- Added auto-indent, bracket/quote pairing and Ctrl+Space keyword autocomplete.
+- Added Editor settings in More… with all features default-on and persisted.
+- Applied syntax highlighting to detected code blocks in the document preview.
+- Rewrote paragraph context with explicit labels and width-aware trimming.
+- Preserved the preview scroll position when folding or expanding code blocks.
+
 ## 1.12.4 (unreleased)
 
 - Compacted Code style into one row with tooltips replacing the inline hint.

@@ -20,16 +20,20 @@ and keep every change recoverable. Built for lab reports edited in LibreOffice.
 
 <img width="750" src="docs/main-preview.png" alt="Main window with heading badges" align="center">
 
-*Main window — the right pane is the plain-text document preview with `− / +`
-font zoom and five compact paragraph tools in one row. Paragraph 21 is selected; its red
-`[H4 · N7]` badge means Heading 4 on numbering list 7. **Output** groups the
-backup controls with the latest status text, **Log…** and **Page preview**. The
-bottom bar keeps only evenly spaced primary actions; other tools are in **More…**.*
+*Main window — the left code box now has line numbers, the current line and
+IDLE-like syntax colours for the selected language. The right pane is the plain-text
+document preview with `− / +` zoom, highlighted code lines and explicit paragraph
+context below it. Paragraph 21 is selected; its red `[H4 · N7]` badge means Heading 4
+on numbering list 7. **Output** groups backups, the status text, Browse…, Page preview
+and Log… in two compact rows.*
 
 ## Features
 
-- Paste code into a text box, or load/drop a file; 16 programming languages supported
+- Paste code into an editor with line numbers, live syntax colours and autocomplete
+- 16 programming languages; IDLE-like colours for Python
+- Auto-indent and bracket/quote pairing, all toggleable in **Editor settings…**
 - Syntax-highlighted, editable code blocks; click a block in the preview to edit it
+- Code blocks in the document preview are highlighted too; folding keeps your scroll position
 - Insert before or after the clicked paragraph
 - Fold code blocks in the preview; click a folded block to expand
 - Plain-text document preview with search, paragraph numbers and click-to-select
@@ -104,8 +108,11 @@ for headings and lists, **Save** / **Save As…** to write the result.
   text → **Insert code** replaces that block instead of inserting a new one.
 - **Structured text:** each row is one paragraph. Set Text, Style, Numbering and
   Level, then **Apply**. Save from the main window, not the dialog.
-- **More… menu:** Preview colors, Refresh, Undo/Redo, Restore, Replace, Open
-  result, Page preview and Help. The bottom bar keeps only primary actions.
+- **More… menu:** Editor settings, Preview colors, Refresh, Undo/Redo, Restore,
+  Replace, Open result and Help. The bottom bar keeps only primary actions.
+- **Editor settings:** toggles for live highlighting, line numbers, pairing,
+  autocomplete and preview highlighting, plus `Context lines` (0 = no trim).
+  All are on by default. Ctrl+Space opens suggestions manually.
 - **Tooltips / Help:** hover a control for a short explanation, or open
   **More… → Help / shortcuts** / **About…** for the full list and version.
 - **Log:** the latest message appears in **Output**; **Log…** opens the full

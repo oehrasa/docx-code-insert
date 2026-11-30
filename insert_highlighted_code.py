@@ -26,7 +26,7 @@ import zipfile
 
 from lxml import etree
 from pygments import lex
-from pygments.lexers import PythonLexer, get_lexer_by_name
+from pygments.lexers import PythonLexer, get_lexer_by_name, guess_lexer
 from pygments.token import Token
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -140,6 +140,16 @@ def make_paragraph(tokens, colors=None, font="Consolas", size=20,
             p.append(make_run(text, color_for(ttype, colors), font, size,
                               is_comment(ttype)))
     return p
+
+
+def guess_language(code, fallback="python"):
+    """Guess a Pygments language name for preview highlighting."""
+    if re.search(r"\b(def|class|import|from|self|elif|lambda)\b", code):
+        return "python"
+    try:
+        return guess_lexer(code).name.lower().split()[0]
+    except Exception:
+        return fallback
 
 
 def tokenize_lines(code, language="python"):

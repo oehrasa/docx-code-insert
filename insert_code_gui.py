@@ -16,6 +16,7 @@ import re
 import sys
 import tkinter as tk
 from PIL import Image, ImageTk
+from pygments.token import Token
 from tkinter import (colorchooser, filedialog, messagebox, ttk,
                      font as tkfont)
 
@@ -83,6 +84,35 @@ def default_font():
 
 VERSION = "1.12.0"
 LAYOUT_VERSION = 3
+
+# IDLE-like editor colours, applied through Pygments token types.
+EDITOR_COLORS = {
+    Token.Keyword: "#ff7700",
+    Token.Name.Function: "#0000ff",
+    Token.Name.Class: "#00a0a0",
+    Token.Name.Builtin: "#900090",
+    Token.Literal.String: "#008000",
+    Token.Literal.Number: "#ff4500",
+    Token.Comment: "#ff0000",
+    Token.Operator: "#000000",
+    Token.Punctuation: "#000000",
+}
+
+KEYWORDS = {
+    "python": ["def", "class", "return", "import", "from", "if", "elif", "else",
+               "for", "while", "in", "not", "and", "or", "try", "except", "pass",
+               "self", "print", "len", "str", "int", "isinstance"],
+    "c": ["int", "char", "float", "void", "return", "if", "else", "for", "while",
+          "include", "define", "struct", "const"],
+    "cpp": ["auto", "class", "public", "private", "return", "if", "else", "for",
+            "while", "include", "namespace", "template", "struct", "void"],
+    "java": ["public", "private", "class", "static", "void", "return", "if", "else",
+             "for", "while", "new", "import", "package", "int", "String"],
+    "javascript": ["function", "const", "let", "var", "return", "if", "else", "for",
+                   "while", "class", "new", "import", "export", "async", "await"],
+    "sql": ["SELECT", "FROM", "WHERE", "INSERT", "UPDATE", "DELETE", "JOIN",
+            "GROUP", "ORDER", "CREATE", "TABLE", "NULL"],
+}
 
 LANGUAGES = ["python", "c", "cpp", "java", "javascript", "typescript",
              "html", "css", "sql", "bash", "json", "xml", "ruby",
@@ -216,6 +246,22 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         self.backup_var.set(bool(saved.get("backup", True)))
         self.skip_var.set(bool(saved.get("hide_blanks", False)))
         self.fold_var.set(bool(saved.get("fold", False)))
+        self.editor_highlight_var = tk.BooleanVar(
+            value=bool(saved.get("editor_highlight", True)))
+        self.editor_lines_var = tk.BooleanVar(
+            value=bool(saved.get("editor_lines", True)))
+        self.editor_autopair_var = tk.BooleanVar(
+            value=bool(saved.get("editor_autopair", True)))
+        self.editor_autocomplete_var = tk.BooleanVar(
+            value=bool(saved.get("editor_autocomplete", True)))
+        self.preview_highlight_var = tk.BooleanVar(
+            value=bool(saved.get("preview_highlight", True)))
+        try:
+            self.context_lines_var = tk.IntVar(value=int(saved.get("context_lines", 2)))
+        except (TypeError, ValueError):
+            self.context_lines_var = tk.IntVar(value=2)
+        self._configure_editor_tags()
+        self._apply_editor_settings()
         self.rebuild_preview()
         try:
             self.preview_zoom_var.set(int(saved.get("preview_zoom", 9)))
@@ -231,7 +277,10 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         for var in (self.theme_var, self.font_var, self.lang_var, self.place_var,
                     self.size_var, self.bg_var, self.mode_var, self.backup_var,
                     self.out_var, self.fold_var, self.skip_var,
-                    self.preview_zoom_var):
+                    self.preview_zoom_var, self.editor_highlight_var,
+                    self.editor_lines_var, self.editor_autopair_var,
+                    self.editor_autocomplete_var, self.preview_highlight_var,
+                    self.context_lines_var):
             var.trace_add("write", lambda *_: self.save_settings())
         self.status.trace_add("write", lambda *_: self._on_status_changed())
         self._on_status_changed()
@@ -466,13 +515,26 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
 
         wrap = ttk.Frame(f)
         wrap.pack(fill="both", expand=True)
+        self.gutter_text = tk.Text(wrap, width=4, height=8, wrap="none",
+                                   font=(default_font(), 9), background="#f0f0f0",
+                                   relief="flat", padx=4, pady=6, takefocus=0)
+        self.gutter_text.configure(state="disabled")
         self.code_text = tk.Text(wrap, wrap="none", font=(default_font(), 10),
                                  undo=True, width=45, height=8, padx=8, pady=6)
-        sb = ttk.Scrollbar(wrap, orient="vertical", command=self.code_text.yview)
-        self.code_text.configure(yscrollcommand=sb.set)
+        sb = ttk.Scrollbar(wrap, orient="vertical", command=self._on_code_scroll)
+        self.code_scrollbar = sb
+        self.code_text.configure(yscrollcommand=self._on_code_yscroll)
+
+        self.gutter_text.pack(side="left", fill="y")
         self.code_text.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
-        self.code_text.bind("<KeyRelease>", self._on_code_edited)
+
+        self.code_text.bind("<KeyRelease>", self._on_code_editor_key)
+        self.code_text.bind("<ButtonRelease>", lambda e: self._update_current_line())
+        self.code_text.bind("<Return>", self._auto_indent)
+        self.code_text.bind("<BackSpace>", self._smart_backspace)
+        self.code_text.bind("<Control-space>", self._autocomplete_event)
+        self.lang_var.trace_add("write", lambda *_: self._on_language_changed())
 
         info = ttk.Frame(f)
         info.pack(fill="x", pady=(6, 0))
@@ -580,11 +642,15 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         self.preview.tag_raise("current")
         self.preview.bind("<Button-1>", self.on_preview_click)
 
-        self.context_var = tk.StringVar(value="Selected: —")
-        ttk.Label(f, textvariable=self.context_var, foreground="#444444",
-                  wraplength=520).pack(anchor="w", pady=(6, 0))
-        ttk.Label(f, text="Headings: N = numbering ID · same colour = same list",
-                  foreground="#666666").pack(anchor="w")
+        self.context_var = tk.StringVar(value="No paragraph selected")
+        self.context_label = ttk.Label(f, textvariable=self.context_var,
+                                       foreground="#444444", anchor="w",
+                                       justify="left", wraplength=520)
+        self.context_label.pack(fill="x", anchor="w", pady=(6, 0))
+        self.context_tip = Tooltip(self.context_label, "Paragraph context")
+        f.bind("<Configure>", lambda e: self._refresh_context_width(), add="+")
+        ttk.Label(f, text="Heading badge: H4 = heading level · N7 = numbering ID · "
+                  "same colour = same list", foreground="#666666").pack(anchor="w")
 
     def _build_style_frame(self, parent):
         f = ttk.LabelFrame(parent, text=" 4 · Code style ", padding=(10, 4, 4, 4))
@@ -690,6 +756,7 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         self.more_menu = tk.Menu(self, tearoff=0)
         self.menu_index = {}
         entries = (
+                ("Editor settings…", self.show_editor_settings, "editor"),
                 ("Preview colors", self.preview_colors, "preview"),
                 ("Refresh", self.reload_document, "refresh"),
                 ("Undo", self.undo, "undo"),
@@ -742,6 +809,12 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
             "backup": self.backup_var.get(),
             "fold": self.fold_var.get(),
             "hide_blanks": self.skip_var.get(),
+            "editor_highlight": self.editor_highlight_var.get(),
+            "editor_lines": self.editor_lines_var.get(),
+            "editor_autopair": self.editor_autopair_var.get(),
+            "editor_autocomplete": self.editor_autocomplete_var.get(),
+            "preview_highlight": self.preview_highlight_var.get(),
+            "context_lines": self.context_lines_var.get(),
             "last_doc_dir": self._last_doc_dir,
             "last_code_dir": self._last_code_dir,
             "geometry": self.geometry(),
@@ -1040,6 +1113,206 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         self._schedule_syntax_check()
         self._update_action_states()
 
+    def _editor_token_tag(self, ttype):
+        return "tok_" + str(ttype).replace("Token.", "").replace(".", "_")
+
+    def _editor_color(self, ttype):
+        best, depth = "#000000", -1
+        for key, color in EDITOR_COLORS.items():
+            if ttype in key:
+                d = len(str(key).split("."))
+                if d > depth:
+                    best, depth = color, d
+        return best
+
+    def _configure_editor_tags(self):
+        self._editor_tags = set()
+        widgets = []
+        for attr in ("code_text", "preview"):
+            widget = getattr(self, attr, None)
+            if widget is not None:
+                widgets.append(widget)
+        for token, color in EDITOR_COLORS.items():
+            tag = self._editor_token_tag(token)
+            for widget in widgets:
+                widget.tag_configure(tag, foreground=color)
+            self._editor_tags.add(tag)
+        for widget in widgets:
+            widget.tag_configure("currentline", background="#e8f2ff")
+
+    def _apply_editor_settings(self):
+        if not getattr(self, "gutter_text", None):
+            return
+        if self.editor_lines_var.get():
+            self.gutter_text.pack(side="left", fill="y", before=self.code_text)
+            self._update_gutter()
+        else:
+            self.gutter_text.pack_forget()
+        self._highlight_code()
+
+    def _on_code_scroll(self, *args):
+        self.code_text.yview(*args)
+        self.gutter_text.yview(*args)
+
+    def _on_code_yscroll(self, *args):
+        self.code_scrollbar.set(*args)
+        self.gutter_text.yview("moveto", args[0])
+
+    def _on_code_editor_key(self, event=None):
+        self._on_code_edited(event)
+        self._update_gutter()
+        self._update_current_line()
+        self._schedule_highlight()
+        if (self.editor_autocomplete_var.get() and event
+                and event.keysym.isalnum() and len(event.keysym) == 1):
+            self._maybe_autocomplete()
+
+    def _on_language_changed(self):
+        self._update_action_states()
+        self._schedule_highlight()
+
+    def _schedule_highlight(self):
+        if getattr(self, "_highlight_after", None) is not None:
+            self.after_cancel(self._highlight_after)
+        self._highlight_after = self.after(120, self._highlight_code)
+
+    def _highlight_code(self):
+        self._highlight_after = None
+        if not getattr(self, "code_text", None):
+            return
+        code = self.code_text.get("1.0", "end-1c")
+        for tag in self._editor_tags:
+            self.code_text.tag_remove(tag, "1.0", "end")
+        if not self.editor_highlight_var.get() or not code.strip():
+            return
+        lines = engine.tokenize_lines(code, self.lang_var.get())
+        for line_no, tokens in enumerate(lines, start=1):
+            column = 0
+            for text, ttype in tokens:
+                if not text:
+                    continue
+                tag = self._editor_token_tag(ttype)
+                self.code_text.tag_configure(tag, foreground=self._editor_color(ttype))
+                end = column + len(text)
+                self.code_text.tag_add(tag, "%d.%d" % (line_no, column),
+                                       "%d.%d" % (line_no, end))
+                self._editor_tags.add(tag)
+                column = end
+
+    def _update_gutter(self):
+        if not getattr(self, "gutter_text", None):
+            return
+        lines = self.code_text.get("1.0", "end-1c").count("\n") + 1
+        self.gutter_text.configure(state="normal")
+        self.gutter_text.delete("1.0", "end")
+        self.gutter_text.insert("1.0", "\n".join(str(i) for i in range(1, lines + 1)))
+        self.gutter_text.configure(state="disabled")
+
+    def _update_current_line(self):
+        widget = getattr(self, "code_text", None)
+        if not widget:
+            return
+        widget.tag_remove("currentline", "1.0", "end")
+        line = widget.index("insert").split(".")[0]
+        widget.tag_add("currentline", "%s.0" % line, "%s.end" % line)
+
+    def _auto_indent(self, event=None):
+        if not self.editor_autopair_var.get():
+            return None
+        widget = event.widget if event else self.code_text
+        index = widget.index("insert")
+        line = index.split(".")[0]
+        text = widget.get("%s.0" % line, index)
+        indent = re.match(r"^[ \t]*", text).group(0)
+        widget.insert("insert", "\n" + indent)
+        return "break"
+
+    def _smart_backspace(self, event=None):
+        if not self.editor_autopair_var.get():
+            return None
+        widget = event.widget if event else self.code_text
+        index = widget.index("insert")
+        before = widget.get("%s-1c" % index, index)
+        after = widget.get(index, "%s+1c" % index)
+        pairs = {"(": ")", "[": "]", "{": "}", '"': '"', "'": "'"}
+        if before in pairs and pairs[before] == after:
+            widget.delete("%s-1c" % index, "%s+1c" % index)
+            return "break"
+        return None
+
+    def _autocomplete_event(self, event=None):
+        self.show_autocomplete()
+        return "break"
+
+    def _maybe_autocomplete(self):
+        widget = self.code_text
+        line = widget.get("insert linestart", "insert")
+        word = re.search(r"[A-Za-z_][A-Za-z_0-9]*$", line)
+        if word and len(word.group(0)) >= 2:
+            self.show_autocomplete()
+
+    def show_autocomplete(self):
+        if not getattr(self, "code_text", None):
+            return
+        word_match = re.search(
+            r"[A-Za-z_][A-Za-z_0-9]*$",
+            self.code_text.get("insert linestart", "insert"))
+        prefix = word_match.group(0) if word_match else ""
+        words = KEYWORDS.get(self.lang_var.get(), KEYWORDS["python"])
+        matches = [word for word in words if word.lower().startswith(prefix.lower())]
+        if not words or not matches:
+            return
+
+        top = tk.Toplevel(self)
+        top.title("Suggestions")
+        top.wm_overrideredirect(True)
+        listbox = tk.Listbox(top, height=min(8, len(matches)), width=18)
+        for word in matches:
+            listbox.insert("end", word)
+        listbox.pack()
+        x, y = self.winfo_rootx() + 40, self.winfo_rooty() + 120
+        top.wm_geometry("+%d+%d" % (x, y))
+
+        def choose(event=None):
+            selection = listbox.curselection()
+            if not selection:
+                top.destroy()
+                return
+            word = listbox.get(selection[0])
+            if prefix:
+                self.code_text.delete("insert-%dc" % len(prefix), "insert")
+            self.code_text.insert("insert", word)
+            top.destroy()
+
+        listbox.bind("<Return>", choose)
+        listbox.bind("<Double-Button-1>", choose)
+        listbox.bind("<Escape>", lambda e: top.destroy())
+        listbox.focus_set()
+
+    def show_editor_settings(self):
+        top = tk.Toplevel(self)
+        top.title("Editor settings")
+        top.geometry("400x280")
+        top.transient(self)
+        frame = ttk.LabelFrame(top, text=" Editor ", padding=10)
+        frame.pack(fill="x", padx=10, pady=10)
+        for row, (label, var) in enumerate((
+                ("Live syntax highlighting", self.editor_highlight_var),
+                ("Line numbers + current line", self.editor_lines_var),
+                ("Auto-indent and pairing", self.editor_autopair_var),
+                ("Keyword autocomplete", self.editor_autocomplete_var),
+                ("Highlight code blocks in preview", self.preview_highlight_var),
+        )):
+            ttk.Checkbutton(frame, text=label, variable=var,
+                            command=self._apply_editor_settings
+                            ).grid(row=row, column=0, sticky="w")
+        ttk.Label(frame, text="Context lines:").grid(row=5, column=0, sticky="w", pady=(8, 0))
+        ttk.Spinbox(frame, from_=0, to=4, width=4,
+                    textvariable=self.context_lines_var,
+                    command=lambda: (self._update_context(), self.rebuild_preview())
+                    ).grid(row=5, column=1, sticky="w", pady=(8, 0))
+        ttk.Button(top, text="Close", command=top.destroy).pack(pady=8)
+
     def _on_code_edited(self, event=None):
         if self.code_source.get().startswith("Source: none"):
             self.code_source.set("Source: pasted here")
@@ -1058,6 +1331,8 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
             except Exception:
                 pass
         self._syntax_after = None
+        self._highlight_code()
+        self._update_current_line()
         code = self.code_text.get("1.0", "end-1c")
         if not code.strip():
             self.syntax_var.set("Syntax: empty")
@@ -1312,6 +1587,23 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
             self.display_rows.append(idx)
             self.preview.insert("end", "%4d  " % idx, "gutter")
 
+        code_tokens = {}
+        if self.preview_highlight_var.get() and self.code_flags:
+            i = 0
+            while i < len(self.rows):
+                if self.rows[i][0] not in self.code_flags:
+                    i += 1
+                    continue
+                start = i
+                while i < len(self.rows) and self.rows[i][0] in self.code_flags:
+                    i += 1
+                source = "\n".join(self.rows[k][1] for k in range(start, i))
+                language = engine.guess_language(source)
+                lines = engine.tokenize_lines(source, language)
+                for offset, index in enumerate(range(start, i)):
+                    if offset < len(lines):
+                        code_tokens[index] = lines[offset]
+
         i = 0
         while i < len(self.rows):
             idx, text, image = self.rows[i]
@@ -1339,9 +1631,15 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
                 label, tag = "(blank paragraph)", "blank"
             else:
                 label, tag = " ".join(text.split()), None
+            if idx in code_tokens:
+                for value, ttype in code_tokens[idx]:
+                    self.preview.insert("end", value, self._editor_token_tag(ttype))
+                self.preview.insert("end", "\n")
+                i += 1
+                continue
             if style.startswith("Heading"):
                 level = style[len("Heading"):] or "?"
-                badge = "  [H%s · N%s]" % (level, info.get("num_id") or "—")
+                badge = "  [H%s · N%s]" % (level, info.get("num_id") or "none")
                 label += badge
                 tag = "h_" + (info.get("num_id") or "none")
             self.preview.insert("end", label + "\n", tag)
@@ -1352,17 +1650,22 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         self._apply_multi()
         self._update_context()
 
+    def _rebuild_preview_keeping_view(self):
+        view = self.preview.yview()
+        self.rebuild_preview()
+        self.after_idle(lambda: self.preview.yview(view[0], view[1]))
+
     def on_preview_click(self, event):
         line = int(self.preview.index("@%d,%d" % (event.x, event.y)).split(".")[0])
         if line in self.folded_rows:
             self.expanded_blocks.add(self.folded_rows[line])
-            self.rebuild_preview()
+            self._rebuild_preview_keeping_view()
             return
         if (self.fold_var.get() and 1 <= line <= len(self.display_rows)
                 and self.display_rows[line - 1] in self.expanded_blocks
                 and self.display_rows[line - 1] in self.code_flags):
             self.expanded_blocks.discard(self.display_rows[line - 1])
-            self.rebuild_preview()
+            self._rebuild_preview_keeping_view()
             return
         if 1 <= line <= len(self.display_rows):
             idx = self.display_rows[line - 1]
@@ -1403,26 +1706,44 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
             line = self.display_rows.index(self.selected) + 1
             self.preview.tag_add("current", "%d.0" % line, "%d.end" % line)
 
+    def _refresh_context_width(self):
+        width = max(200, self.preview.winfo_width() - 16)
+        self.context_label.configure(wraplength=width)
+        self._update_context()
+
+    def _trim_context(self, text):
+        value = " ".join(text.split())
+        if not value:
+            return "(empty paragraph)"
+        lines = max(0, self.context_lines_var.get())
+        if lines == 0:
+            return value
+        limit = max(40, (self.context_label.cget("wraplength") // 7) * lines)
+        return value if len(value) <= limit else value[:limit] + "…"
+
     def _update_context(self):
         if self.selected is None:
-            self.context_var.set("Selected: —")
+            self.context_var.set("No paragraph selected")
+            if getattr(self, "context_tip", None):
+                self.context_tip.text = "Click a paragraph in the preview to see its context"
             return
         idx = self.selected
         _, text, image = self.rows[idx]
 
-        def brief(i):
+        def neighbor(i):
             if i < 0 or i >= len(self.rows):
-                return "—"
-            _, t, im = self.rows[i]
-            if im:
+                return "none"
+            _, value, has_image = self.rows[i]
+            if has_image:
                 return "[IMAGE]"
-            s = " ".join(t.split())
-            return (s[:48] + "…") if len(s) > 48 else (s or "(blank)")
+            return self._trim_context(value)
 
-        self.context_var.set(
-            "Selected #%d: %s   |   before: %s   |   after: %s" %
-            (idx, "[IMAGE]" if image else (" ".join(text.split())[:48] or "(blank)"),
-             brief(idx - 1), brief(idx + 1)))
+        selected = "[IMAGE]" if image else self._trim_context(text)
+        full = ("Selected #%d: %s\nBefore: %s\nAfter: %s" %
+                (idx, selected, neighbor(idx - 1), neighbor(idx + 1)))
+        self.context_var.set(full)
+        if getattr(self, "context_tip", None):
+            self.context_tip.text = full
 
     def refresh_matches(self):
         self.preview.tag_remove("match", "1.0", "end")
