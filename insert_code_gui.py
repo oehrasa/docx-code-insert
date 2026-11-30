@@ -82,6 +82,7 @@ def default_font():
 
 
 VERSION = "1.12.0"
+LAYOUT_VERSION = 3
 
 LANGUAGES = ["python", "c", "cpp", "java", "javascript", "typescript",
              "html", "css", "sql", "bash", "json", "xml", "ruby",
@@ -224,6 +225,7 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         self._last_doc_dir = saved.get("last_doc_dir") or None
         self._last_code_dir = saved.get("last_code_dir") or None
         self._restore_view(saved)
+        self.after_idle(self._apply_default_pane_split)
 
         # Persist changes made after startup.
         for var in (self.theme_var, self.font_var, self.lang_var, self.place_var,
@@ -257,14 +259,26 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
             if (900 <= width <= self.winfo_screenwidth()
                     and 560 <= height <= self.winfo_screenheight()):
                 self.geometry(geometry)
-        sash = saved.get("sash")
+        self._sash_restored = False
+        sash = saved.get("sash") if saved.get("layout_version", 1) >= LAYOUT_VERSION else None
         panes = getattr(self, "panes", None)
         if panes is not None and isinstance(sash, list):
             try:
                 for i, value in enumerate(sash[:max(0, len(panes.panes()) - 1)]):
                     panes.sashpos(i, int(value))
+                self._sash_restored = True
             except Exception:
                 pass
+
+    def _apply_default_pane_split(self):
+        if getattr(self, "_sash_restored", False):
+            return
+        sashpos = getattr(self.panes, "sashpos", None)
+        if sashpos is None:
+            return
+        width = self.panes.winfo_width()
+        if width > 100:
+            sashpos(0, int(width * 0.38))
 
     def _tip(self, widget, text):
         self.tooltips[widget] = text
@@ -406,14 +420,18 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         main = ttk.Frame(self, padding=(10, 6, 10, 4))
         main.pack(fill="both", expand=True)
 
-        panes = ttk.PanedWindow(main, orient="horizontal")
-        self.panes = panes
-        panes.pack(fill="both", expand=True)
+        self.panes = main
+        main.columnconfigure(0, weight=35, uniform="columns")
+        main.columnconfigure(1, weight=65, uniform="columns")
+        main.rowconfigure(0, weight=1)
+        main.rowconfigure(1, weight=0)
+        main.rowconfigure(2, weight=0)
 
-        left = ttk.Frame(panes, padding=(4, 0, 8, 0))
-        right = ttk.Frame(panes, padding=(8, 0, 4, 0))
-        panes.add(left, weight=1)
-        panes.add(right, weight=1)
+        left = ttk.Frame(main, padding=(4, 0, 8, 0))
+        right = ttk.Frame(main, padding=(8, 0, 4, 0))
+        self.left_pane, self.right_pane = left, right
+        left.grid(row=0, column=0, sticky="nsew")
+        right.grid(row=0, column=1, sticky="nsew")
 
         self._build_doc_frame(left)
         self._build_code_frame(left)
@@ -425,7 +443,8 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         f = ttk.LabelFrame(parent, text=" 1 · Word document ", padding=6)
         f.pack(fill="x")
         self.doc_var = tk.StringVar()
-        ttk.Entry(f, textvariable=self.doc_var).pack(side="left", fill="x", expand=True, padx=(0, 6))
+        ttk.Entry(f, textvariable=self.doc_var, width=28
+                  ).pack(side="left", fill="x", expand=True, padx=(0, 6))
         ttk.Button(f, text="Browse…", command=self.browse_doc).pack(side="left")
 
     def _build_code_frame(self, parent):
@@ -448,7 +467,7 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         wrap = ttk.Frame(f)
         wrap.pack(fill="both", expand=True)
         self.code_text = tk.Text(wrap, wrap="none", font=(default_font(), 10),
-                                 undo=True, height=8, padx=8, pady=6)
+                                 undo=True, width=45, height=8, padx=8, pady=6)
         sb = ttk.Scrollbar(wrap, orient="vertical", command=self.code_text.yview)
         self.code_text.configure(yscrollcommand=sb.set)
         self.code_text.pack(side="left", fill="both", expand=True)
@@ -520,32 +539,32 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
 
         options = ttk.Frame(f)
         options.pack(fill="x", pady=(0, 6))
-        self._tip(ttk.Button(options, text="Edit code block", width=15,
-                             command=self.edit_code_block),
-                  "Load the clicked code block into the editor; Insert code then replaces it"
-                  ).grid(row=0, column=0, sticky="w", padx=(0, 6))
-        self._tip(ttk.Button(options, text="Match heading", width=14,
-                             command=self.match_previous_heading),
-                  "Connect the selected heading to the previous heading's list"
-                  ).grid(row=0, column=1, sticky="w", padx=(0, 6))
-        self._tip(ttk.Button(options, text="Fix headings", width=12,
-                             command=self.fix_heading_lists),
-                  "Unify every heading style onto one numbering list"
-                  ).grid(row=0, column=2, sticky="w", padx=(0, 6))
-        self._tip(ttk.Button(options, text="Copy style", width=11,
-                             command=self.copy_style_to_selected),
-                  "Apply the selected paragraph's style to Ctrl+click selections"
-                  ).grid(row=1, column=0, sticky="w", pady=(6, 0))
-        self._tip(ttk.Button(options, text="Table cell…", width=12,
-                             command=self.open_table_cell),
-                  "Edit or insert code next to a paragraph inside a table"
-                  ).grid(row=1, column=1, sticky="w", padx=(6, 0), pady=(6, 0))
+        self.preview_action_btns = []
+        specs = (
+                ("Edit block", 10, self.edit_code_block,
+                 "Load the clicked code block into the editor; Insert code then replaces it"),
+                ("Match head", 10, self.match_previous_heading,
+                 "Connect the selected heading to the previous heading's list"),
+                ("Fix heads", 9, self.fix_heading_lists,
+                 "Unify every heading style onto one numbering list"),
+                ("Copy style", 10, self.copy_style_to_selected,
+                 "Apply the selected paragraph's style to Ctrl+click selections"),
+                ("Table cell", 10, self.open_table_cell,
+                 "Edit or insert code next to a paragraph inside a table"),
+        )
+        for column, (label, width, command, tip) in enumerate(specs):
+            button = self._tip(ttk.Button(options, text=label, width=width,
+                                          command=command), tip)
+            button.grid(row=0, column=column, sticky="w",
+                        padx=(0, 6 if column < len(specs) - 1 else 0))
+            self.preview_action_btns.append(button)
 
         wrap = ttk.Frame(f)
         wrap.pack(fill="both", expand=True)
         self.preview = tk.Text(wrap, wrap="word", font=("TkDefaultFont", 9),
-                               height=7, padx=6, pady=4, cursor="hand2")
+                               height=10, padx=6, pady=4, cursor="hand2")
         sb = ttk.Scrollbar(wrap, orient="vertical", command=self.preview.yview)
+        self.preview_scrollbar = sb
         self.preview.configure(yscrollcommand=sb.set)
         self.preview.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
@@ -568,83 +587,86 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
                   foreground="#666666").pack(anchor="w")
 
     def _build_style_frame(self, parent):
-        f = ttk.LabelFrame(parent, text=" 4 · Code style ", padding=6)
-        f.pack(fill="x", pady=(8, 0))
+        f = ttk.LabelFrame(parent, text=" 4 · Code style ", padding=(10, 4, 4, 4))
+        self.style_frame = f
+        f.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(6, 0))
 
-        ttk.Label(f, text="Theme:").grid(row=0, column=0, sticky="w", padx=(0, 5))
+        ttk.Label(f, text="Theme:").grid(row=0, column=0, sticky="w", padx=(0, 4))
         self.theme_var = tk.StringVar()
-        ttk.Combobox(f, textvariable=self.theme_var, values=list(engine.THEMES),
-                     state="readonly", width=19).grid(row=0, column=1)
+        self._tip(ttk.Combobox(f, textvariable=self.theme_var,
+                               values=list(engine.THEMES), state="readonly", width=17),
+                  "Colour palette for highlighted code").grid(row=0, column=1)
         self.theme_var.trace_add("write", lambda *_: self._on_theme())
 
-        ttk.Label(f, text="Font:").grid(row=0, column=2, sticky="w", padx=(14, 5))
+        ttk.Label(f, text="Font:").grid(row=0, column=2, sticky="w", padx=(12, 4))
         self.font_var = tk.StringVar(value=default_font())
-        ttk.Combobox(f, textvariable=self.font_var, width=18,
-                     values=["Consolas", "Courier New", "DejaVu Sans Mono",
-                             "Liberation Mono", "Menlo", "Times New Roman", "Monospace"]
-                     ).grid(row=0, column=3)
+        self._tip(ttk.Combobox(f, textvariable=self.font_var, width=16,
+                               values=["Consolas", "Courier New", "DejaVu Sans Mono",
+                                       "Liberation Mono", "Menlo", "Times New Roman",
+                                       "Monospace"]),
+                  "Font used for inserted code").grid(row=0, column=3)
 
-        ttk.Label(f, text="Size (pt):").grid(row=0, column=4, sticky="w", padx=(14, 5))
+        ttk.Label(f, text="Size:").grid(row=0, column=4, sticky="w", padx=(12, 4))
         self.size_var = tk.StringVar(value="10")
-        ttk.Spinbox(f, from_=8, to=18, textvariable=self.size_var, width=5
-                    ).grid(row=0, column=5)
+        self._tip(ttk.Spinbox(f, from_=8, to=18, textvariable=self.size_var, width=5),
+                  "Font size in points; Word stores half-points").grid(row=0, column=5)
 
-        ttk.Label(f, text="Background:").grid(row=1, column=0, sticky="w", padx=(0, 5), pady=(6, 0))
+        ttk.Label(f, text="BG:").grid(row=0, column=6, sticky="w", padx=(12, 4))
         self.bg_var = tk.StringVar(value="F7F7F7")
-        ttk.Entry(f, textvariable=self.bg_var, width=12).grid(row=1, column=1, sticky="w", pady=(6, 0))
-        ttk.Button(f, text="Pick…", command=self.pick_color).grid(row=1, column=2, sticky="w", pady=(6, 0))
-        ttk.Label(f, text="hex, no #   •   Word stores font size in half-points",
-                  foreground="#666666").grid(row=1, column=3, columnspan=3,
-                                             sticky="w", padx=(12, 0), pady=(6, 0))
-        ttk.Button(f, text="Export preset", command=self.export_preset
-                   ).grid(row=2, column=0, sticky="w", pady=(6, 0), padx=(0, 6))
-        ttk.Button(f, text="Import preset", command=self.import_preset
-                   ).grid(row=2, column=1, sticky="w", pady=(6, 0), padx=(0, 6))
-        ttk.Button(f, text="Reset settings", command=self.reset_settings
-                   ).grid(row=2, column=2, sticky="w", pady=(6, 0))
+        self._tip(ttk.Entry(f, textvariable=self.bg_var, width=12),
+                  "Background hex colour without #").grid(row=0, column=7, sticky="w")
+        self._tip(ttk.Button(f, text="Pick…", command=self.pick_color),
+                  "Choose the background colour").grid(row=0, column=8, sticky="w", padx=(4, 0))
+
+        self._tip(ttk.Button(f, text="Export preset", command=self.export_preset),
+                  "Save this style as a JSON preset").grid(row=0, column=9, padx=(12, 0))
+        self._tip(ttk.Button(f, text="Import preset", command=self.import_preset),
+                  "Load a style preset").grid(row=0, column=10, padx=(6, 0))
+        self.reset_settings_btn = self._tip(
+            ttk.Button(f, text="Reset settings", command=self.reset_settings),
+            "Delete saved preferences")
+        self.reset_settings_btn.grid(row=0, column=11, padx=(12, 0))
 
     def _build_output_frame(self, parent):
-        f = ttk.LabelFrame(parent, text=" 5 · Output ", padding=6)
-        f.pack(fill="x", pady=(8, 0))
-
-        left = ttk.Frame(f)
-        left.pack(side="left", fill="x", expand=True)
-        right = ttk.Frame(f)
-        right.pack(side="right", fill="y", padx=(18, 0))
+        f = ttk.LabelFrame(parent, text=" 5 · Output ", padding=(10, 2, 10, 2))
+        f.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(6, 0))
 
         self.mode_var = tk.StringVar(value="backup")
-        ttk.Radiobutton(left, text="Overwrite document",
+        ttk.Radiobutton(f, text="Overwrite document",
                         variable=self.mode_var, value="backup"
                         ).grid(row=0, column=0, sticky="w")
         self.backup_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(left, text="Create .bak backup", variable=self.backup_var
+        ttk.Checkbutton(f, text="Create .bak backup", variable=self.backup_var
                         ).grid(row=0, column=1, sticky="w", padx=(18, 0))
-        ttk.Radiobutton(left, text="Save as:",
+
+        ttk.Radiobutton(f, text="Save as:",
                         variable=self.mode_var, value="saveas"
-                        ).grid(row=1, column=0, sticky="w")
+                        ).grid(row=1, column=0, sticky="w", pady=(2, 0))
         self.out_var = tk.StringVar()
-        ttk.Entry(left, textvariable=self.out_var
-                  ).grid(row=1, column=1, sticky="ew", padx=(6, 6))
-        ttk.Button(left, text="Browse…", command=self.browse_out
-                   ).grid(row=1, column=2, sticky="w")
-        left.columnconfigure(1, weight=1)
+        self.out_entry = ttk.Entry(f, textvariable=self.out_var, width=30)
+        self.out_entry.grid(row=1, column=1, sticky="ew", padx=(2, 0), pady=(2, 0))
+
+        self.browse_out_btn = self._tip(
+            ttk.Button(f, text="Browse…", command=self.browse_out),
+            "Choose the Save As path")
+        self.browse_out_btn.grid(row=1, column=2, sticky="w", padx=(10, 0), pady=(2, 0))
+        self.page_preview_btn = self._tip(
+            ttk.Button(f, text="Page preview", command=self.open_page_preview),
+            "Render the document pages through LibreOffice")
+        self.page_preview_btn.grid(row=1, column=3, sticky="w", padx=(10, 0), pady=(2, 0))
+        self.log_btn = self._tip(ttk.Button(f, text="Log…", command=self.show_log),
+                                 "Open the full session log with Clear and Copy buttons")
+        self.log_btn.grid(row=1, column=4, sticky="w", padx=(10, 0), pady=(2, 0))
 
         self.status = tk.StringVar(value="Ready — choose a document and paste or load some code.")
-        self.status_text = tk.Text(right, height=2, width=40, wrap="word",
+        self.status_text = tk.Text(f, height=2, width=38, wrap="word",
                                    font=("TkDefaultFont", 9), padx=5, pady=3,
                                    background="#f7f7f7", relief="sunken")
         self.status_text.configure(state="disabled")
         self._tip(self.status_text,
                   "Latest status message — use Log… for the full session history"
-                  ).grid(row=0, column=0, columnspan=2, sticky="ew")
-        self._tip(ttk.Button(right, text="Log…", command=self.show_log),
-                  "Open the full session log with Clear and Copy buttons"
-                  ).grid(row=1, column=0, sticky="w", pady=(6, 0))
-        self.page_preview_btn = self._tip(
-            ttk.Button(right, text="Page preview", command=self.open_page_preview),
-            "Render the document pages through LibreOffice")
-        self.page_preview_btn.grid(row=1, column=1, sticky="w", padx=(6, 0), pady=(6, 0))
-        right.columnconfigure(0, weight=1)
+                  ).grid(row=1, column=5, sticky="ew", padx=(10, 0), pady=(6, 0))
+        f.columnconfigure(1, weight=1)
 
     def _build_bottom(self):
         f = ttk.Frame(self, padding=(12, 4, 12, 6))
@@ -708,6 +730,7 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         if not getattr(self, "_settings_ready", False):
             return
         write_settings({
+            "layout_version": LAYOUT_VERSION,
             "theme": self.theme_var.get(),
             "font": self.font_var.get(),
             "language": self.lang_var.get(),
@@ -722,9 +745,6 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
             "last_doc_dir": self._last_doc_dir,
             "last_code_dir": self._last_code_dir,
             "geometry": self.geometry(),
-            "sash": [self.panes.sashpos(i)
-                     for i in range(max(0, len(self.panes.panes()) - 1))]
-                    if getattr(self, "panes", None) is not None else [],
         })
 
     def on_drop(self, event):

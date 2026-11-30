@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.12.4 (unreleased)
+
+- Compacted Code style into one row with tooltips replacing the inline hint.
+- Widened the document preview pane and increased its text area.
+- Grouped Save As Browse with Log and Page preview in Output.
+- Put all five preview tools on one row with shorter labels and full tooltips.
+- Set a fixed 35/65 left/right column ratio and aligned the log box with the preview scrollbar.
+
 ## 1.12.3
 
 - Realigned Output into a controls group and a status/log/Page preview group.

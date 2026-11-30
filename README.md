@@ -21,7 +21,7 @@ and keep every change recoverable. Built for lab reports edited in LibreOffice.
 <img width="750" src="docs/main-preview.png" alt="Main window with heading badges" align="center">
 
 *Main window — the right pane is the plain-text document preview with `− / +`
-font zoom and paragraph tools on two tidy rows. Paragraph 21 is selected; its red
+font zoom and five compact paragraph tools in one row. Paragraph 21 is selected; its red
 `[H4 · N7]` badge means Heading 4 on numbering list 7. **Output** groups the
 backup controls with the latest status text, **Log…** and **Page preview**. The
 bottom bar keeps only evenly spaced primary actions; other tools are in **More…**.*
@@ -100,7 +100,7 @@ for headings and lists, **Save** / **Save As…** to write the result.
   invalid Python asks for confirmation before inserting.
 - **Insert before/after:** choose `after` or `before` in the **Insert** dropdown
   next to the preview; it applies to code and structured text.
-- **Edit a code block:** click a line inside it → **Edit code block** → edit the
+- **Edit a code block:** click a line inside it → **Edit block** → edit the
   text → **Insert code** replaces that block instead of inserting a new one.
 - **Structured text:** each row is one paragraph. Set Text, Style, Numbering and
   Level, then **Apply**. Save from the main window, not the dialog.
@@ -113,7 +113,7 @@ for headings and lists, **Save** / **Save As…** to write the result.
 - **Preview zoom:** use the `−` / `+` buttons next to Find; the size is remembered.
 - **Presets:** **Export preset** / **Import preset** save and load theme, font,
   language, size, background and backup mode as JSON.
-- **Table cells:** **Table cell…** lists every paragraph inside tables; insert
+- **Table cells:** **Table cell** lists every paragraph inside tables; insert
   code after it or replace its text.
 - **Page preview:** needs LibreOffice installed. The button renders the current
   document to PDF with a private profile and shows the pages; nothing is rendered
@@ -130,7 +130,7 @@ for headings and lists, **Save** / **Save As…** to write the result.
    in the **Insert** dropdown.
 3. Paste your code, or load a file, pick the language, then click **Insert code**.
    The new block is highlighted and folded if **Fold code blocks** is enabled.
-4. To change it later, click a line inside the block → **Edit code block** → edit
+4. To change it later, click a line inside the block → **Edit block** → edit
    the text → **Insert code**. That replaces the block instead of adding another.
 5. For a heading followed by a numbered list, open **Structured text…**. Each row
    is one paragraph. For example: a `Heading4` row with `None`, then a `Normal`
@@ -143,8 +143,8 @@ for headings and lists, **Save** / **Save As…** to write the result.
 
 ### Troubleshooting
 
-- A list shows `B, B, C` → headings use different numbering IDs → **Fix headings**.
-- A code block cannot be edited → click a line inside it before **Edit code block**.
+- A list shows `B, B, C` → headings use different numbering IDs → **Fix heads**.
+- A code block cannot be edited → click a line inside it before **Edit block**.
 - Page preview fails → LibreOffice is not installed or not detected.
 - Inserted text is not highlighted → check the **Language** dropdown.
 
@@ -154,8 +154,8 @@ Each heading in the preview shows `[H4 · N7]`: `H4` is the style level, `N7` is
 the numbering instance. Headings with the same N and colour share a list;
 different N values mean they look alike but are not connected.
 
-- **Match heading** connects the selected heading to the previous one.
-- **Fix headings** unifies every heading style onto one list.
+- **Match head** connects the selected heading to the previous one.
+- **Fix heads** unifies every heading style onto one list.
 - **Copy style** copies the active paragraph's style to Ctrl+click selections.
 
 Heading font and size come from the document's Heading style by default;
