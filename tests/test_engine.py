@@ -69,7 +69,7 @@ def gui_app_or_skip():
     import insert_code_gui
     try:
         return insert_code_gui.App()
-    except tkinter.TclError as exc:
+    except (tkinter.TclError, RuntimeError) as exc:
         pytest.skip("Tk is unavailable: %s" % exc)
 
 

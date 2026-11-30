@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.12.6
+
+- GUI tests now skip cleanly when tkinterdnd2 cannot load on Windows CI.
+
 ## 1.12.5
 
 - Added an IDLE-like live syntax-highlighted editor with line numbers and current-line highlight.
