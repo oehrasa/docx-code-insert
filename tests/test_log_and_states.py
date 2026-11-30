@@ -1,5 +1,6 @@
 """Tests for the relocated log control, action states, zoom and About dialog."""
 import os
+from types import SimpleNamespace
 
 import pytest
 
@@ -97,7 +98,7 @@ def test_about_dialog_and_tooltip_wrap(tmp_path):
 
     label = None
     tip = Tooltip(app.insert_btn, "a very long tooltip that should wrap cleanly")
-    tip.show()
+    tip.show(SimpleNamespace(x_root=200, y_root=200))
     for child in tip.window.winfo_children():
         if hasattr(child, "cget") and child.cget("wraplength"):
             label = child

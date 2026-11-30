@@ -102,12 +102,39 @@ class Tooltip:
         self.widget = widget
         self.text = text
         self.window = None
-        widget.bind("<Enter>", self.show)
+        self.after_id = None
+        self.pending_xy = None
+        widget.bind("<Enter>", self.schedule_show)
         widget.bind("<Leave>", self.hide)
 
+    def schedule_show(self, event=None):
+        """Delay showing so a quick pass over a menu cannot flash a tooltip."""
+        self.hide()
+        x = getattr(event, "x_root", 0)
+        y = getattr(event, "y_root", 0)
+        if x <= 0 or y <= 0:
+            x, y = self.widget.winfo_pointerx(), self.widget.winfo_pointery()
+        if x <= 0 or y <= 0:
+            return
+        self.pending_xy = (x, y)
+        try:
+            self.after_id = self.widget.after(350, self.show)
+        except Exception:
+            self.show()
+
     def show(self, event=None):
+        self.after_id = None
         if self.window is not None:
             return
+        if self.pending_xy:
+            x, y = self.pending_xy
+        else:
+            x = getattr(event, "x_root", 0)
+            y = getattr(event, "y_root", 0)
+        if x <= 0 or y <= 0:
+            return
+        x += 16
+        y += 18
         self.window = tk.Toplevel(self.widget)
         self.window.wm_overrideredirect(True)
         label = tk.Label(self.window, text=self.text, justify="left",
@@ -115,8 +142,6 @@ class Tooltip:
                          borderwidth=1, font=("TkDefaultFont", 9), padx=5, pady=3)
         label.pack()
         self.window.update_idletasks()
-        x = getattr(event, "x_root", self.widget.winfo_rootx()) + 16
-        y = getattr(event, "y_root", self.widget.winfo_rooty()) + 18
         width = self.window.winfo_reqwidth()
         height = self.window.winfo_reqheight()
         screen_x = self.widget.winfo_screenwidth()
@@ -128,6 +153,13 @@ class Tooltip:
         self.window.wm_geometry("+%d+%d" % (x, y))
 
     def hide(self, event=None):
+        if self.after_id is not None:
+            try:
+                self.widget.after_cancel(self.after_id)
+            except Exception:
+                pass
+            self.after_id = None
+        self.pending_xy = None
         if self.window is not None:
             self.window.destroy()
             self.window = None
