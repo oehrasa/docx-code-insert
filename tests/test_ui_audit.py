@@ -57,6 +57,7 @@ def ui_app(tmp_path):
     if not os.environ.get("DISPLAY") and os.name != "nt":
         pytest.skip("no display available")
     os.environ["XDG_CONFIG_HOME"] = str(tmp_path / "config")
+    os.environ["APPDATA"] = str(tmp_path / "appdata")
     from tkinter import messagebox
     messagebox.showinfo = lambda *a, **k: None
     messagebox.showwarning = lambda *a, **k: None

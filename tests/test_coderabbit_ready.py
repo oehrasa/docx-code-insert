@@ -10,6 +10,7 @@ def test_placement_is_persisted(tmp_path):
     if not os.environ.get("DISPLAY") and os.name != "nt":
         pytest.skip("no display available")
     os.environ["XDG_CONFIG_HOME"] = str(tmp_path / "config")
+    os.environ["APPDATA"] = str(tmp_path / "appdata")
     from insert_code_gui import App, load_settings
 
     app = App()
