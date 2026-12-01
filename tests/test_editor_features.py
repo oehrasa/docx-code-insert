@@ -38,16 +38,18 @@ def test_editor_settings_default_on_and_persist(tmp_path):
     assert app.editor_highlight_var.get()
     assert app.editor_lines_var.get()
     assert app.editor_autopair_var.get()
-    assert app.editor_autocomplete_var.get()
+    assert not app.editor_ghost_var.get()
     assert app.preview_highlight_var.get()
     assert app.context_lines_var.get() == 2
     app.editor_highlight_var.set(False)
+    app.editor_ghost_var.set(True)
     app.context_lines_var.set(0)
     app.save_settings()
     app.destroy()
 
     app2 = ready_app(tmp_path)
     assert not app2.editor_highlight_var.get()
+    assert app2.editor_ghost_var.get()
     assert app2.context_lines_var.get() == 0
     app2.destroy()
 
@@ -77,7 +79,60 @@ def test_context_uses_explicit_labels(tmp_path):
     text = app.context_var.get()
     assert "Selected #" in text
     assert "Before:" in text and "After:" in text
-    assert "|" not in text
+    assert len(text.split("\n")) == 3
+    app.destroy()
+
+
+def test_clicking_folded_row_keeps_scroll_position(tmp_path):
+    from types import SimpleNamespace
+    app = ready_app(tmp_path)
+    doc = make_docx(tmp_path / "foldclick.docx")
+    from insert_highlighted_code import insert_structured
+    blocks = [{"text": "para %d" % i, "style": None,
+               "numbering": None, "level": 0} for i in range(60)]
+    insert_structured(doc, 0, blocks, backup=False)
+    insert_code(doc, "\n".join("line %d" % i for i in range(30)), 30, backup=False)
+    app.doc_var.set(str(doc))
+    app.refresh()
+    app.fold_var.set(True)
+    app.rebuild_preview()
+    for _ in range(20):
+        app.update()
+    app.preview.yview("moveto", 0.25)
+    for _ in range(10):
+        app.update()
+    before = app.preview.yview()
+    line = next(iter(app.folded_rows))
+    bbox = app.preview.bbox("%d.0" % line)
+    assert bbox
+    app.on_preview_click(SimpleNamespace(x=bbox[0] + 5, y=bbox[1] + 5, state=0))
+    for _ in range(30):
+        app.update()
+    assert app.preview.yview()[0] > 0.05, (before, app.preview.yview())
+    app.destroy()
+
+
+def test_fold_checkbox_keeps_scroll_position(tmp_path):
+    app = ready_app(tmp_path)
+    doc = make_docx(tmp_path / "foldtoggle.docx")
+    from insert_highlighted_code import insert_structured
+    blocks = [{"text": "para %d" % i, "style": None,
+               "numbering": None, "level": 0} for i in range(60)]
+    insert_structured(doc, 0, blocks, backup=False)
+    insert_code(doc, "\n".join("line %d" % i for i in range(30)), 30, backup=False)
+    app.doc_var.set(str(doc))
+    app.refresh()
+    for _ in range(20):
+        app.update()
+    app.preview.yview("moveto", 0.25)
+    for _ in range(10):
+        app.update()
+    before = app.preview.yview()
+    app.fold_var.set(True)
+    app._on_fold_changed()
+    for _ in range(30):
+        app.update()
+    assert app.preview.yview()[0] >= before[0] - 0.05
     app.destroy()
 
 
@@ -99,11 +154,83 @@ def test_fold_rebuild_keeps_scroll_position(tmp_path):
     app.destroy()
 
 
-def test_autocomplete_popup(tmp_path):
+def test_inline_ghost_suggestion_can_be_accepted(tmp_path):
+    app = ready_app(tmp_path)
+    app.editor_ghost_var.set(True)
+    app.code_text.focus_set()
+    app.code_text.insert("1.0", "de")
+    app._maybe_ghost()
+    assert app.ghost_word == "def"
+    assert app.code_text.tag_ranges("ghost")
+    assert app._code().strip() == "de"
+    app._accept_ghost()
+    assert app.code_text.get("1.0", "end-1c") == "def"
+    assert not app.code_text.tag_ranges("ghost")
+    app.destroy()
+
+
+def test_ghost_does_not_combine_with_typed_text(tmp_path):
+    from types import SimpleNamespace
+    app = ready_app(tmp_path)
+    app.editor_ghost_var.set(True)
+    app.code_text.insert("1.0", "de")
+    app._on_code_editor_key(SimpleNamespace(keysym="e"))
+    assert app.ghost_word == "def"
+    assert app.code_text.tag_ranges("ghost")
+
+    app.code_text.insert("insert", "x")
+    app._on_code_editor_key(SimpleNamespace(keysym="x"))
+    assert app.code_text.get("1.0", "end-1c").startswith("dex")
+    assert app.code_text.get("1.0", "end-1c").strip() == "dex"
+    assert not app.code_text.tag_ranges("ghost")
+    app.destroy()
+
+
+def test_ghost_does_not_block_backspace(tmp_path):
+    from types import SimpleNamespace
+    app = ready_app(tmp_path)
+    app.editor_ghost_var.set(True)
+    app.code_text.insert("1.0", "de")
+    app._on_code_editor_key(SimpleNamespace(keysym="e"))
+    assert app.ghost_word == "def"
+
+    app.code_text.delete("insert-1c", "insert")
+    app._on_code_editor_key(SimpleNamespace(keysym="BackSpace"))
+    assert app.code_text.get("1.0", "end-1c") == "d"
+    assert not app.code_text.tag_ranges("ghost")
+    app.destroy()
+
+
+def test_ghost_clears_on_space_and_punctuation(tmp_path):
+    from types import SimpleNamespace
+    app = ready_app(tmp_path)
+    app.editor_ghost_var.set(True)
+    app.code_text.insert("1.0", "de")
+    app._on_code_editor_key(SimpleNamespace(keysym="e"))
+    assert app.code_text.tag_ranges("ghost")
+
+    app.code_text.insert("insert", " ")
+    app._on_code_editor_key(SimpleNamespace(keysym="space"))
+    assert app.code_text.get("1.0", "end-1c") == "de "
+    assert not app.code_text.tag_ranges("ghost")
+    app.destroy()
+
+
+def test_inline_ghost_can_be_dismissed(tmp_path):
+    app = ready_app(tmp_path)
+    app.editor_ghost_var.set(True)
+    app.code_text.insert("1.0", "cl")
+    app._maybe_ghost()
+    assert app.code_text.tag_ranges("ghost")
+    app._dismiss_ghost()
+    assert app.code_text.get("1.0", "end-1c") == "cl"
+    assert not app.code_text.tag_ranges("ghost")
+    app.destroy()
+
+
+def test_ghost_disabled_by_default_does_not_appear(tmp_path):
     app = ready_app(tmp_path)
     app.code_text.insert("1.0", "de")
-    app.show_autocomplete()
-    pops = [c for c in app.winfo_children() if c.winfo_class() == "Toplevel"]
-    assert pops
-    pops[0].destroy()
+    app._maybe_ghost()
+    assert not app.code_text.tag_ranges("ghost")
     app.destroy()

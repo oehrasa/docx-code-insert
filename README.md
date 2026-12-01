@@ -29,7 +29,7 @@ and Log… in two compact rows.*
 
 ## Features
 
-- Paste code into an editor with line numbers, live syntax colours and autocomplete
+- Paste code into an editor with line numbers, live syntax colours and optional inline ghost suggestions
 - 16 programming languages; IDLE-like colours for Python
 - Auto-indent and bracket/quote pairing, all toggleable in **Editor settings…**
 - Syntax-highlighted, editable code blocks; click a block in the preview to edit it
@@ -111,8 +111,10 @@ for headings and lists, **Save** / **Save As…** to write the result.
 - **More… menu:** Editor settings, Preview colors, Refresh, Undo/Redo, Restore,
   Replace, Open result and Help. The bottom bar keeps only primary actions.
 - **Editor settings:** toggles for live highlighting, line numbers, pairing,
-  autocomplete and preview highlighting, plus `Context lines` (0 = no trim).
-  All are on by default. Ctrl+Space opens suggestions manually.
+  preview highlighting and inline ghost suggestions, plus `Context lines`.
+  All are on by default **except ghost suggestions (off)**. While enabled, type a
+  keyword prefix, press **Tab** to accept the grey inline completion or **Esc**
+  to dismiss it; the suggestion is never written into the document unless accepted.
 - **Tooltips / Help:** hover a control for a short explanation, or open
   **More… → Help / shortcuts** / **About…** for the full list and version.
 - **Log:** the latest message appears in **Output**; **Log…** opens the full

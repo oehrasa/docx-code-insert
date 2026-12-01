@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.13.0
+
+- Moved Insert placement, Fold code and Hide into the Find row, giving the preview more height.
+- Made the selected-paragraph context a fixed-height, pixel-truncated three-line label.
+- Replaced the autocomplete popup with optional inline ghost suggestions (default off; Tab accepts, Esc dismisses).
+- Fixed ghost text so typing, Backspace and punctuation no longer combine with or block it.
+- Preserved the preview scroll position when clicking a folded block or toggling Fold code.
+
 ## 1.12.6
 
 - GUI tests now skip cleanly when tkinterdnd2 cannot load on Windows CI.
