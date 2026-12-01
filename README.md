@@ -1,4 +1,4 @@
-[![Tests](https://github.com/oehrasa/insert-code/actions/workflows/tests.yml/badge.svg)](https://github.com/oehrasa/insert-code/actions/workflows/tests.yml)
+[![Tests](https://github.com/oehrasa/docx-code-insert/actions/workflows/tests.yml/badge.svg)](https://github.com/oehrasa/docx-code-insert/actions/workflows/tests.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-blue)](README.md)
 [![Python](https://img.shields.io/badge/Python-3.8%2B-blue)](requirements.txt)
