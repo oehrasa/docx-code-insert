@@ -228,6 +228,35 @@ def test_inline_ghost_can_be_dismissed(tmp_path):
     app.destroy()
 
 
+def test_clear_code_clears_the_gutter(tmp_path):
+    app = ready_app(tmp_path)
+    app.code_text.insert("1.0", "x = 1\ny = 2\n")
+    app._update_gutter()
+    assert "2" in app.gutter_text.get("1.0", "end")
+    app.clear_code()
+    for _ in range(10):
+        app.update()
+    assert app.code_text.get("1.0", "end-1c") == ""
+    assert app.gutter_text.get("1.0", "end-1c") == ""
+    app.destroy()
+
+
+def test_tab_indents_without_a_ghost(tmp_path):
+    app = ready_app(tmp_path)
+    app.code_text.insert("1.0", "x")
+    assert app._accept_ghost() == "break"
+    assert app.code_text.get("1.0", "end-1c") == "x    "
+    app.destroy()
+
+
+def test_shift_tab_unindents(tmp_path):
+    app = ready_app(tmp_path)
+    app.code_text.insert("1.0", "    x")
+    assert app._unindent_selection() == "break"
+    assert app.code_text.get("1.0", "end-1c") == "x"
+    app.destroy()
+
+
 def test_ghost_disabled_by_default_does_not_appear(tmp_path):
     app = ready_app(tmp_path)
     app.code_text.insert("1.0", "de")

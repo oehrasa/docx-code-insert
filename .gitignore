@@ -1,38 +1,7 @@
-# Local agent instructions (intentionally not shared)
-AGENTS.md
-CLAUDE.md
-.opencode/
-
-# Python
 __pycache__/
-*.py[cod]
-.venv/
-venv/
-.env
-
-# Working documents, backups and generated files
-*.docx
-*.bak
-*.bak-*
-backups/
-*.rtf
-
-# LibreOffice lock files
-.~lock.*#
-
-# Editors / IDEs
-.vscode/
-.idea/
-*.swp
-*.swo
-
-# Logs and build artifacts
-*.log
-build/
-dist/
-*.spec
-
-# OS clutter
-.DS_Store
-Thumbs.db
-desktop.ini
+__pycache__
+*.pyc
+*.pyo
+.pytest_cache/
+.cache/
+*.tmp

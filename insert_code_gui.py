@@ -8,13 +8,18 @@ Requires: pip install lxml pygments tkinterdnd2
 (tkinter is built into Python; tkinterdnd2 enables file drag & drop)
 """
 import ast
+import collections
 import datetime
 import json
 import os
 import platform
 import re
+import subprocess
 import sys
+import tempfile
+import threading
 import tkinter as tk
+from tkinter import simpledialog
 from PIL import Image, ImageTk
 from pygments.token import Token
 from tkinter import (colorchooser, filedialog, messagebox, ttk,
@@ -72,6 +77,11 @@ def reset_settings():
     erase_settings()
 
 
+def _normalize_newlines(text):
+    """Normalize CRLF and CR to LF."""
+    return str(text).replace(chr(13)+chr(10), chr(10)).replace(chr(13), chr(10))
+
+
 def default_font():
     """Pick a monospace font that ships with the current OS."""
     system = platform.system()
@@ -84,6 +94,8 @@ def default_font():
 
 VERSION = "1.12.0"
 LAYOUT_VERSION = 3
+LARGE_DOC_LIMIT = 1500
+HIGHLIGHT_MARGIN = 200
 
 # IDLE-like editor colours, applied through Pygments token types.
 EDITOR_COLORS = {
@@ -96,6 +108,7 @@ EDITOR_COLORS = {
     Token.Comment: "#ff0000",
     Token.Operator: "#000000",
     Token.Punctuation: "#000000",
+    Token.Text: "#000000",
 }
 
 KEYWORDS = {
@@ -216,8 +229,16 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         self.search_hits = []
         self.hit_pos = -1
         self.last_output = None   # path written by the most recent insert/edit
+        self._loaded_doc_path = ""  # document currently loaded in the GUI
         self.code_block_target = None  # (start, count) of a block being edited
         self.ghost_word = ""
+        self._run_result = None
+        self._run_poll_after = None
+        self._token_cache = collections.OrderedDict()
+        self._gutter_line_count = None
+        self._editor_after = None
+        self._highlight_pending = False
+        self._highlight_next_line = 1
         self.para_info = {}           # index -> style/numId info for preview badges
         self.code_flags = set()       # indexes of inserted code-block paragraphs
         self.folded_rows = {}         # display line -> first index of folded block
@@ -253,6 +274,8 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
             value=bool(saved.get("editor_lines", True)))
         self.editor_autopair_var = tk.BooleanVar(
             value=bool(saved.get("editor_autopair", True)))
+        self.editor_indent_var = tk.IntVar(value=int(saved.get("editor_indent", 4)))
+        self.editor_run_var = tk.BooleanVar(value=bool(saved.get("editor_run", True)))
         self.editor_ghost_var = tk.BooleanVar(
             value=bool(saved.get("editor_ghost", saved.get("editor_autocomplete", False))))
         self.preview_highlight_var = tk.BooleanVar(
@@ -281,9 +304,11 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
                     self.preview_zoom_var, self.editor_highlight_var,
                     self.editor_lines_var, self.editor_autopair_var,
                     self.editor_ghost_var, self.preview_highlight_var,
-                    self.context_lines_var):
+                    self.context_lines_var, self.editor_indent_var,
+                    self.editor_run_var):
             var.trace_add("write", lambda *_: self.save_settings())
         self.status.trace_add("write", lambda *_: self._on_status_changed())
+        self._update_code_block_state()
         self._on_status_changed()
         self._settings_ready = True
 
@@ -295,11 +320,46 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
                 ("<Control-Shift-S>", lambda e: self.save_as()),
                 ("<Control-r>", lambda e: self.reload_document()),
                 ("<Control-f>", lambda e: self._focus_search()),
-                ("<Control-z>", lambda e: self.undo()),
-                ("<Control-y>", lambda e: self.redo())):
+                ("<Control-z>", lambda e: self._maybe_document_undo()),
+                ("<Control-y>", lambda e: self._maybe_document_redo()),
+                ("<Control-Shift-Z>", lambda e: self._maybe_document_redo())):
             self.bind(sequence, command)
         self._schedule_syntax_check()
         self._update_action_states()
+
+    def _focus_in_text_input(self):
+        """True only when focus is inside an EDITABLE text-entry widget.
+
+        Read-only text (preview/log/run-output, state != normal) does not block
+        document undo/redo. Editable: Text with state normal, Entry, Combobox, Spinbox.
+        """
+        widget = self.focus_get()
+        if widget is None:
+            return False
+        try:
+            cls = widget.winfo_class()
+        except Exception:
+            return False
+        if cls in ("Entry", "TEntry", "TCombobox", "Spinbox", "TSpinbox", "TkSpinbox"):
+            return True
+        if cls == "Text":
+            try:
+                return str(widget.cget("state")) == "normal"
+            except Exception:
+                return True
+        return False
+
+    def _maybe_document_undo(self):
+        """Document undo fires only when no text input has focus."""
+        if self._focus_in_text_input():
+            return
+        self.undo()
+
+    def _maybe_document_redo(self):
+        """Document redo fires only when no text input has focus."""
+        if self._focus_in_text_input():
+            return
+        self.redo()
 
     def _restore_view(self, saved):
         geometry = saved.get("geometry")
@@ -423,6 +483,12 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         top.about_text.pack(fill="both", expand=True)
         ttk.Button(top, text="Close", command=top.destroy).pack(pady=8)
 
+    def _update_code_block_state(self):
+        if getattr(self, "code_block_target", None):
+            self.insert_btn.configure(text="Replace block")
+        else:
+            self.insert_btn.configure(text="Insert code")
+
     def _update_action_states(self):
         doc = self.doc_var.get().strip()
         has_doc = bool(doc) and os.path.isfile(doc)
@@ -456,12 +522,15 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
             self.save_settings()
         except Exception:
             pass
-        if getattr(self, "_syntax_after", None) is not None:
-            try:
-                self.after_cancel(self._syntax_after)
-            except Exception:
-                pass
-            self._syntax_after = None
+        for attr in ("_syntax_after", "_editor_after", "_highlight_after",
+                     "_run_poll_after", "after_id"):
+            pending = getattr(self, attr, None)
+            if pending is not None:
+                try:
+                    self.after_cancel(pending)
+                except Exception:
+                    pass
+                setattr(self, attr, None)
         super().destroy()
 
     # ---------- layout ----------
@@ -493,8 +562,10 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         f = ttk.LabelFrame(parent, text=" 1 · Word document ", padding=6)
         f.pack(fill="x")
         self.doc_var = tk.StringVar()
-        ttk.Entry(f, textvariable=self.doc_var, width=28
-                  ).pack(side="left", fill="x", expand=True, padx=(0, 6))
+        self.doc_entry = ttk.Entry(f, textvariable=self.doc_var, width=28)
+        self.doc_entry.pack(side="left", fill="x", expand=True, padx=(0, 6))
+        self.doc_entry.bind("<Return>", self._open_document_from_entry)
+        self.doc_entry.bind("<FocusOut>", self._open_document_from_entry)
         ttk.Button(f, text="Browse…", command=self.browse_doc).pack(side="left")
 
     def _build_code_frame(self, parent):
@@ -513,11 +584,22 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
                   ).pack(side="left")
         self._tip(ttk.Button(bar, text="Clear", command=self.clear_code),
                   "Empty the code box").pack(side="left", padx=6)
+        self.run_btn = self._tip(ttk.Button(bar, text="Run", command=self.run_code),
+                                 "Run the current Python code in a temporary directory")
+        self.run_output_frame = ttk.LabelFrame(f, text="Run output", padding=4)
+        self.run_output_text = tk.Text(self.run_output_frame, height=4, wrap="none",
+                                      font=(default_font(), 9), padx=6, pady=4,
+                                      state="disabled")
+        self.run_output_sb = ttk.Scrollbar(self.run_output_frame, orient="vertical",
+                                           command=self.run_output_text.yview)
+        self.run_output_text.configure(yscrollcommand=self.run_output_sb.set)
+        self.run_output_text.pack(side="left", fill="both", expand=True)
+        self.run_output_sb.pack(side="right", fill="y")
 
         wrap = ttk.Frame(f)
         wrap.pack(fill="both", expand=True)
         self.gutter_text = tk.Text(wrap, width=4, height=8, wrap="none",
-                                   font=(default_font(), 9), background="#f0f0f0",
+                                   font=(default_font(), 10), background="#f0f0f0",
                                    relief="flat", padx=4, pady=6, takefocus=0)
         self.gutter_text.configure(state="disabled")
         self.code_text = tk.Text(wrap, wrap="none", font=(default_font(), 10),
@@ -525,29 +607,46 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         sb = ttk.Scrollbar(wrap, orient="vertical", command=self._on_code_scroll)
         self.code_scrollbar = sb
         self.code_text.configure(yscrollcommand=self._on_code_yscroll)
+        hsb = ttk.Scrollbar(wrap, orient="horizontal", command=self.code_text.xview)
+        self.code_hscroll = hsb
+        self.code_text.configure(xscrollcommand=hsb.set)
 
         self.gutter_text.pack(side="left", fill="y")
         self.code_text.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
+        hsb.pack(side="bottom", fill="x")
 
         self.code_text.bind("<KeyRelease>", self._on_code_editor_key)
-        self.code_text.bind("<ButtonRelease>", lambda e: self._update_current_line())
+        self.code_text.bind("<<Modified>>", self._on_text_modified)
+        self.code_text.bind("<ButtonRelease>", lambda e: (self._update_current_line(),
+                                                         self._update_bracket_match()))
         self.code_text.bind("<Return>", self._auto_indent)
         self.code_text.bind("<BackSpace>", self._smart_backspace)
+        self.code_text.bind("<Key>", self._auto_pair)
         self.code_text.bind("<Tab>", self._accept_ghost)
+        self.code_text.bind("<Shift-Tab>", self._unindent_selection)
         self.code_text.bind("<Escape>", self._dismiss_ghost)
+        self.code_text.bind("<Control-slash>", self._toggle_comment)
+        self.code_text.bind("<Control-f>", self._find_in_code_prompt)
+        self.code_text.bind("<Control-g>", self._goto_line_prompt)
+        self.code_text.bind("<<Paste>>", self._paste_code)
         self.lang_var.trace_add("write", lambda *_: self._on_language_changed())
 
         info = ttk.Frame(f)
         info.pack(fill="x", pady=(6, 0))
         self.code_source = tk.StringVar(value="Source: none")
         self.syntax_var = tk.StringVar(value="Syntax: empty")
+        self.code_position_var = tk.StringVar(value="Ln 1, Col 1")
         self._tip(ttk.Label(info, textvariable=self.code_source, foreground="#666666"),
                   "Where the code in the box came from").pack(side="left")
+        self._tip(ttk.Label(info, textvariable=self.code_position_var,
+                            foreground="#666666"),
+                  "Current cursor position").pack(side="left", padx=(12, 0))
         self.syntax_label = ttk.Label(info, textvariable=self.syntax_var)
         self._tip(self.syntax_label,
                   "Python syntax is checked live; other languages are not checked"
                   ).pack(side="right")
+        self.syntax_label.bind("<Button-1>", self._syntax_clicked)
 
     def _build_preview_frame(self, parent):
         f = ttk.LabelFrame(parent, text=" 3 · Insertion point — click a paragraph ",
@@ -588,8 +687,8 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         self.place_var = tk.StringVar(value="after")
         self.place_box = self._tip(
             ttk.Combobox(bar, textvariable=self.place_var,
-                         values=("after", "before"), width=8, state="readonly"),
-            "Insert new content after or before the clicked paragraph")
+                         values=("after", "before", "replace"), width=8, state="readonly"),
+            "Insert new content after or before the clicked paragraph; choose Replace to overwrite the clicked paragraph")
         self.place_box.pack(side="left")
         self.fold_var = tk.BooleanVar(value=False)
         self.fold_check = self._tip(
@@ -736,7 +835,7 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
                                  "Open the full session log with Clear and Copy buttons")
         self.log_btn.grid(row=1, column=4, sticky="w", padx=(10, 0), pady=(2, 0))
 
-        self.status = tk.StringVar(value="Ready — choose a document and paste or load some code.")
+        self.status = tk.StringVar(value="Ready, choose a document and paste or load some code.")
         self.status_text = tk.Text(f, height=2, width=38, wrap="word",
                                    font=("TkDefaultFont", 9), padx=5, pady=3,
                                    background="#f7f7f7", relief="sunken")
@@ -797,6 +896,46 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
     def _output_target(self):
         return self.out_var.get().strip() if self.mode_var.get() == "saveas" else None
 
+    def _current_document_path(self):
+        path = self.doc_var.get().strip()
+        return path if path and os.path.isfile(path) else self.doc_var.get().strip()
+
+    def _activate_document(self, path, keep_history=False):
+        path = os.path.abspath(path)
+        self.last_output = None
+        self._loaded_doc_path = path
+        self.doc_var.set(path)
+        self.code_block_target = None
+        self.multi_selection.clear()
+        if not keep_history:
+            self.history.clear()
+            self.redo_stack.clear()
+        self.refresh()
+
+    def _open_document(self, path, keep_history=None):
+        path = path.strip()
+        if not path or not os.path.isfile(path):
+            self.status.set("Document not found: " + path)
+            return
+        self._last_doc_dir = os.path.dirname(path)
+        if keep_history is None:
+            # Reopening the same file keeps in-memory history; a new file resets it.
+            current = self.doc_var.get().strip()
+            keep_history = (
+                os.path.abspath(path) == self._loaded_doc_path
+                or (bool(current) and os.path.abspath(path) == os.path.abspath(current))
+            )
+        self._activate_document(path, keep_history=keep_history)
+        self.save_settings()
+
+    def _open_document_from_entry(self, event=None):
+        if event is not None and getattr(event, "keysym", None) == "Return":
+            self._open_document(self.doc_var.get().strip())
+            return
+        path = self.doc_var.get().strip()
+        if path != self._loaded_doc_path:
+            self._open_document(path)
+
     def _doc_dir(self):
         doc = self.doc_var.get().strip()
         if doc and os.path.isfile(doc):
@@ -825,6 +964,8 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
             "editor_lines": self.editor_lines_var.get(),
             "editor_autopair": self.editor_autopair_var.get(),
             "editor_ghost": self.editor_ghost_var.get(),
+            "editor_indent": self.editor_indent_var.get(),
+            "editor_run": self.editor_run_var.get(),
             "preview_highlight": self.preview_highlight_var.get(),
             "context_lines": self.context_lines_var.get(),
             "last_doc_dir": self._last_doc_dir,
@@ -846,9 +987,8 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
             try:
                 ext = os.path.splitext(path)[1].lower()
                 if ext == ".docx":
-                    self.doc_var.set(path)
+                    self._open_document(path)
                     self._last_doc_dir = os.path.dirname(path)
-                    self.refresh()
                     messages.append("document: " + os.path.basename(path))
                 elif ext in EXT_LANG or ext == ".txt" or ext == "":
                     self._load_code(path)
@@ -862,26 +1002,32 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
             self.save_settings()
 
     def _load_code(self, path):
-        with open(path, encoding="utf-8") as f:
-            code = f.read()
-        self.code_text.delete("1.0", "end")
-        self.code_text.insert("1.0", code)
+        try:
+            with open(path, encoding="utf-8-sig") as f:
+                code = f.read()
+            used_encoding = "utf-8-sig"
+        except UnicodeDecodeError:
+            with open(path, encoding="latin-1") as f:
+                code = f.read()
+            used_encoding = "latin-1"
+        self.code_text.replace("1.0", "end", _normalize_newlines(code))
         self.code_source.set("Source: " + os.path.basename(path))
         language = EXT_LANG.get(os.path.splitext(path)[1].lower())
         if language:
             self.lang_var.set(language)
         self._last_code_dir = os.path.dirname(path)
+        self.code_block_target = None
+        self._update_code_block_state()
         self._schedule_syntax_check()
+        self.status.set("Loaded %s (encoding %s)" % (os.path.basename(path), used_encoding))
 
     def browse_doc(self):
         path = filedialog.askopenfilename(
             title="Choose a Word document", initialdir=self._last_doc_dir,
             filetypes=[("Word document", "*.docx")])
         if path:
-            self.doc_var.set(path)
-            self.last_output = None
+            self._open_document(path)
             self._last_doc_dir = os.path.dirname(path)
-            self.refresh()
             self.save_settings()
 
     def browse_out(self):
@@ -954,8 +1100,32 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
                 "Reset settings",
                 "Delete saved preferences and return to defaults?"):
             return
+        self._settings_ready = False
         erase_settings()
+        self.theme_var.set("Editor (Geany-like)")
+        self._on_theme()
+        self.font_var.set(default_font())
+        self.lang_var.set("python")
+        self.place_var.set("after")
+        self.size_var.set("10")
+        self.bg_var.set("F7F7F7")
+        self.mode_var.set("backup")
+        self.backup_var.set(True)
+        self.fold_var.set(False)
+        self.skip_var.set(False)
+        self.preview_zoom_var.set(9)
+        self.editor_highlight_var.set(True)
+        self.editor_lines_var.set(True)
+        self.editor_autopair_var.set(True)
+        self.editor_ghost_var.set(False)
+        self.editor_indent_var.set(4)
+        self.editor_run_var.set(True)
+        self.preview_highlight_var.set(True)
+        self.context_lines_var.set(2)
+        self._apply_preview_zoom()
+        self._update_action_states()
         self.status.set("Settings reset to defaults")
+        self._settings_ready = True
 
     def _record_history(self, source, description):
         """Keep a permanent timestamped snapshot before a change."""
@@ -974,7 +1144,7 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
             messagebox.showwarning("Undo", "Nothing to undo in this session.")
             return
         path, description = self.history.pop()
-        target = self.last_output or self.doc_var.get().strip()
+        target = self._current_document_path()
         try:
             redo_path = engine.create_backup(target, "before-redo")
             self.redo_stack.append((redo_path, "redo point"))
@@ -991,7 +1161,7 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
             messagebox.showwarning("Redo", "Nothing to redo.")
             return
         path, _ = self.redo_stack.pop()
-        target = self.last_output or self.doc_var.get().strip()
+        target = self._current_document_path()
         try:
             snapshot = engine.create_backup(target, "before-redo-restore")
             self.history.append((snapshot, "before redo"))
@@ -1004,7 +1174,7 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
 
     def open_result_action(self):
         """Open the last written document in the OS default application."""
-        target = self.last_output or self.doc_var.get().strip()
+        target = self._current_document_path()
         if not target or not os.path.isfile(target):
             messagebox.showwarning("Open result", "No saved document to open.")
             return
@@ -1045,7 +1215,7 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
 
     def restore_backup(self):
         """Replace the current document with its .bak copy."""
-        target = self.last_output or self.doc_var.get().strip()
+        target = self._current_document_path()
         backup = target + ".bak" if target else ""
         if not backup or not os.path.isfile(backup):
             messagebox.showwarning("Restore", "No .bak file for this document.")
@@ -1064,18 +1234,16 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
 
     def reload_document(self):
         """Re-read the current document from disk (picks up external edits)."""
-        path = self.last_output or self.doc_var.get().strip()
+        path = self._current_document_path()
         if not path or not os.path.isfile(path):
             messagebox.showwarning("Refresh", "No document on disk to reload.")
             return
-        self.doc_var.set(path)
-        self.refresh()
+        self._activate_document(path, keep_history=True)
         self.status.set("Reloaded " + os.path.basename(path))
 
     def save(self):
         """Atomically re-save the current document to its own path."""
-        doc = self.doc_var.get().strip()
-        path = self.last_output or doc
+        path = self._current_document_path()
         if not path or not os.path.isfile(path):
             messagebox.showerror("Save", "No saved document to write to.")
             return
@@ -1088,7 +1256,7 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
 
     def save_as(self):
         """Copy the current document to a new file without changing it."""
-        doc = self.doc_var.get().strip()
+        doc = self._current_document_path()
         if not doc or not os.path.isfile(doc):
             messagebox.showerror("Save As", "Choose a valid Word document first.")
             return
@@ -1103,8 +1271,11 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         except Exception as exc:
             messagebox.showerror("Save As", str(exc))
             return
-        self.last_output = path
-        self.status.set("Saved copy to " + path)
+        self._activate_document(path, keep_history=True)
+        self.mode_var.set("backup")
+        self.out_var.set("")
+        self.status.set("Saved copy to %s; active document is now %s"
+                        % (path, path))
 
     def load_code_file(self):
         path = filedialog.askopenfilename(
@@ -1122,11 +1293,20 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
     def clear_code(self):
         self.code_text.delete("1.0", "end")
         self.code_source.set("Source: none")
+        self.gutter_text.configure(state="normal")
+        self.gutter_text.delete("1.0", "end")
+        self.gutter_text.configure(state="disabled")
+        self._gutter_line_count = None
+        self.code_block_target = None
+        self._update_code_block_state()
         self._schedule_syntax_check()
         self._update_action_states()
 
     def _editor_token_tag(self, ttype):
-        return "tok_" + str(ttype).replace("Token.", "").replace(".", "_")
+        for key in EDITOR_COLORS:
+            if ttype in key:
+                return "tok_" + str(key).replace("Token.", "").replace(".", "_")
+        return "tok_Text"
 
     def _editor_color(self, ttype):
         best, depth = "#000000", -1
@@ -1151,6 +1331,8 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
             self._editor_tags.add(tag)
         for widget in widgets:
             widget.tag_configure("currentline", background="#e8f2ff")
+            widget.tag_configure("bracketmatch", background="#d7e8ff")
+            widget.tag_configure("search", background="#FFF2A8")
         if getattr(self, "code_text", None) is not None:
             self.code_text.tag_configure("ghost", foreground="#888888",
                                          font=(default_font(), 10, "italic"))
@@ -1163,20 +1345,33 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
             self._update_gutter()
         else:
             self.gutter_text.pack_forget()
+        if self.editor_run_var.get():
+            if not self.run_btn.winfo_manager():
+                self.run_btn.pack(side="left", padx=6)
+            if not self.run_output_frame.winfo_manager():
+                self.run_output_frame.pack(fill="x", pady=(6, 0))
+        else:
+            if self.run_btn.winfo_manager():
+                self.run_btn.pack_forget()
+            if self.run_output_frame.winfo_manager():
+                self.run_output_frame.pack_forget()
         self._highlight_code()
 
     def _on_code_scroll(self, *args):
         self.code_text.yview(*args)
         self.gutter_text.yview(*args)
+        self._schedule_highlight()
 
     def _on_code_yscroll(self, *args):
         self.code_scrollbar.set(*args)
         self.gutter_text.yview("moveto", args[0])
+        self._schedule_highlight()
 
     def _on_code_editor_key(self, event=None):
         self._on_code_edited(event)
         self._update_gutter()
         self._update_current_line()
+        self._update_bracket_match()
         self._schedule_highlight()
         if event is not None and event.keysym in ("Tab", "Escape"):
             return
@@ -1187,59 +1382,372 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         self._update_action_states()
         self._schedule_highlight()
 
+    def _tokens_for(self, code, language, upto=None):
+        """Return tokenized lines, materializing incrementally up to `upto`.
+
+        For backward compat, returns the lines list when upto is None;
+        returns (lines, done) when upto is given.
+        """
+        key = (language, code)
+        cached = self._token_cache.get(key)
+        if cached is None:
+            lexer = engine._get_lexer(language)
+            it = iter(engine.lex(code, lexer))
+            cached = {"lines": [[]], "iter": it, "done": False}
+            self._token_cache[key] = cached
+            while len(self._token_cache) > 8:
+                self._token_cache.popitem(last=False)
+        else:
+            self._token_cache.move_to_end(key)
+        want_upto = 10**9 if upto is None else upto
+        lines = cached["lines"]
+        if not cached["done"] and len(lines) < want_upto:
+            it = cached["iter"]
+            for ttype, value in it:
+                parts = value.split("\n")
+                for i, part in enumerate(parts):
+                    if i:
+                        lines.append([])
+                    if part:
+                        lines[-1].append((part, ttype))
+                if len(lines) >= want_upto:
+                    break
+            else:
+                cached["done"] = True
+                if lines and not lines[-1]:
+                    lines.pop()
+        if upto is None:
+            # fully materialize for backward compat
+            if not cached["done"]:
+                return self._tokens_for(code, language, upto=10**9)[0]
+            return lines
+        return lines, cached["done"]
+
     def _schedule_highlight(self):
-        if getattr(self, "_highlight_after", None) is not None:
-            self.after_cancel(self._highlight_after)
-        self._highlight_after = self.after(120, self._highlight_code)
+        self._schedule_editor_refresh()
+
+    def _schedule_editor_refresh(self):
+        for attr in ("_highlight_after", "_syntax_after"):
+            after_id = getattr(self, attr, None)
+            if after_id is not None:
+                try:
+                    self.after_cancel(after_id)
+                except Exception:
+                    pass
+            setattr(self, attr, None)
+        self._editor_after = self.after(150, self._refresh_editor)
+
+    def _refresh_editor(self):
+        self._editor_after = None
+        self._highlight_code()
+        self._schedule_syntax_idle()
+
+    def _schedule_syntax_idle(self):
+        # syntax check runs in idle time, not synchronously
+        pending = getattr(self, "_syntax_after", None)
+        if pending is not None:
+            try:
+                self.after_cancel(pending)
+            except Exception:
+                pass
+        self._syntax_after = self.after_idle(self._check_syntax)
 
     def _highlight_code(self):
         self._highlight_after = None
         if not getattr(self, "code_text", None):
             return
         code = self._code_without_ghost()
-        for tag in self._editor_tags:
-            self.code_text.tag_remove(tag, "1.0", "end")
         if not self.editor_highlight_var.get() or not code.strip():
+            self._last_highlight_key = None
+            self._hl_tagged = bytearray()
+            self._hl_total = 0
+            for tag in self._editor_tags:
+                self.code_text.tag_remove(tag, "1.0", "end")
             return
-        lines = engine.tokenize_lines(code, self.lang_var.get())
-        for line_no, tokens in enumerate(lines, start=1):
+        key = (self.lang_var.get(), code)
+        pending = bool(self._highlight_pending)
+        total_lines = code.count("\n") + 1
+        # 5.2c: if text unchanged but tags lost, re-highlight
+        tags_lost = False
+        if (not pending and key == getattr(self, "_last_highlight_key", None)):
+            # check actual tag state
+            if not any(self.code_text.tag_ranges(t) for t in self._editor_tags):
+                tags_lost = True
+            else:
+                return
+        fresh = (key != getattr(self, "_last_highlight_key", None)) or tags_lost
+        if fresh:
+            for tag in self._editor_tags:
+                if self.code_text.tag_ranges(tag):
+                    self.code_text.tag_remove(tag, "1.0", "end")
+            self._hl_tagged = bytearray(total_lines + 2)
+            self._hl_total = total_lines
+            self._last_highlight_key = key
+            self._highlight_pending = False
+        else:
+            # ensure tagged array matches current total
+            if len(getattr(self, "_hl_tagged", bytearray())) != total_lines + 2:
+                self._hl_tagged = bytearray(total_lines + 2)
+            self._hl_total = total_lines
+
+        # determine visible window
+        first_line = 1
+        try:
+            first_line = max(1, int(self.code_text.index("visible").split(".")[0]))
+        except Exception:
+            first_line = 1
+        last_line = total_lines
+        if last_line > 1:
+            try:
+                _top, bottom = self.code_text.yview()
+                last_line = max(first_line, min(last_line, int(round(float(bottom) * (last_line - 1))) + 1))
+                if total_lines > LARGE_DOC_LIMIT:
+                    last_line = max(first_line, min(total_lines, last_line + HIGHLIGHT_MARGIN))
+            except Exception:
+                last_line = total_lines
+        # also include margin above visible for scroll-up cases
+        vis_start = first_line
+        if total_lines > LARGE_DOC_LIMIT:
+            vis_start = max(1, first_line - HIGHLIGHT_MARGIN)
+
+        tagged = self._hl_tagged
+        # decide which lines to highlight this pass
+        vis_first_untagged = None
+        for i in range(max(1, vis_start), min(last_line, len(tagged) - 1) + 1):
+            if not tagged[i]:
+                vis_first_untagged = i
+                break
+        if fresh or not pending or vis_first_untagged is not None:
+            target_start = vis_start if vis_first_untagged is None else vis_first_untagged
+            if fresh:
+                target_start = vis_start
+            target_end = last_line
+        else:
+            target_start = getattr(self, "_highlight_next_line", 1) or 1
+            target_end = min(total_lines, max(last_line, target_start + HIGHLIGHT_MARGIN))
+
+        # materialize tokens up to target_end
+        lines, done = self._tokens_for(code, self.lang_var.get(), upto=target_end + 1)
+        actual_total = total_lines
+        if done:
+            actual_total = len(lines)
+
+        # highlight untagged lines in [target_start, target_end], bounded per slice
+        slice_cap = 40 if fresh else 80
+        end_limit = min(len(lines), target_end, max(1, target_start) + slice_cap)
+        for line_no in range(max(1, target_start), end_limit + 1):
+            if line_no < len(tagged) and tagged[line_no]:
+                continue
+            tokens = lines[line_no - 1] if line_no - 1 < len(lines) else []
             column = 0
             for text, ttype in tokens:
                 if not text:
                     continue
                 tag = self._editor_token_tag(ttype)
-                self.code_text.tag_configure(tag, foreground=self._editor_color(ttype))
                 end = column + len(text)
                 self.code_text.tag_add(tag, "%d.%d" % (line_no, column),
                                        "%d.%d" % (line_no, end))
-                self._editor_tags.add(tag)
                 column = end
+            if line_no < len(tagged):
+                tagged[line_no] = 1
+
+        # determine if there are untagged lines remaining
+        # scan forward from end_limit+1 and also check visible window
+        next_untagged = None
+        scan_to = min(actual_total, len(tagged) - 1)
+        for i in range(end_limit + 1, scan_to + 1):
+            if not tagged[i]:
+                next_untagged = i
+                break
+        if next_untagged is None:
+            # check any gap (scroll-up case)
+            for i in range(1, scan_to + 1):
+                if not tagged[i]:
+                    next_untagged = i
+                    break
+
+        all_done = next_untagged is None and done
+        visible_covered = all(tagged[i] for i in range(max(1, vis_start), min(end_limit, len(tagged) - 1) + 1)) if end_limit >= vis_start else True
+        if all_done:
+            self._highlight_pending = False
+            self._highlight_next_line = None
+            self._highlight_after = None
+        elif not visible_covered:
+            # visible window not fully covered yet - continue immediately-ish
+            self._highlight_pending = True
+            self._highlight_next_line = next_untagged or (end_limit + 1)
+            self._highlight_after = self.after(40, self._highlight_code)
+        elif next_untagged is not None:
+            self._highlight_pending = True
+            self._highlight_next_line = next_untagged
+            self._highlight_after = self.after(40, self._highlight_code)
+        else:
+            self._highlight_pending = False
+            self._highlight_next_line = None
+            self._highlight_after = None
+
+    def _on_text_modified(self, event=None):
+        widget = event.widget if event is not None else self.code_text
+        try:
+            widget.edit_modified(False)
+        except Exception:
+            pass
+        self._update_gutter()
 
     def _update_gutter(self):
         if not getattr(self, "gutter_text", None):
             return
-        lines = self.code_text.get("1.0", "end-1c").count("\n") + 1
+        code = self.code_text.get("1.0", "end-1c")
+        lines = code.count("\n") + 1 if code else 0
+        if self._gutter_line_count == lines:
+            return
+        self._gutter_line_count = lines
         self.gutter_text.configure(state="normal")
         self.gutter_text.delete("1.0", "end")
         self.gutter_text.insert("1.0", "\n".join(str(i) for i in range(1, lines + 1)))
         self.gutter_text.configure(state="disabled")
+        # keep scroll positions identical to the code box
+        try:
+            top = self.code_text.yview()[0]
+            self.gutter_text.yview("moveto", top)
+        except Exception:
+            pass
 
     def _update_current_line(self):
         widget = getattr(self, "code_text", None)
         if not widget:
             return
         widget.tag_remove("currentline", "1.0", "end")
-        line = widget.index("insert").split(".")[0]
+        line, column = widget.index("insert").split(".")
         widget.tag_add("currentline", "%s.0" % line, "%s.end" % line)
+        self.code_position_var.set("Ln %s, Col %d" % (line, int(column) + 1))
+
+    def _indent_size(self):
+        try:
+            return max(1, min(8, int(self.editor_indent_var.get())))
+        except (TypeError, ValueError):
+            return 4
+
+    def _previous_nonempty_line(self, widget, line):
+        number = int(line)
+        while number > 1:
+            number -= 1
+            text = widget.get("%s.0" % number, "%s.end" % number)
+            if self._mask_code_line(text).strip():
+                return text, number
+        return "", 0
+
+    def _mask_code_line(self, line):
+        chars = list(line)
+        n = len(line)
+        i = 0
+        quote = None
+        while i < n:
+            ch = line[i]
+            if quote is not None:
+                if ch == "\\":
+                    chars[i] = " "
+                    if i + 1 < n:
+                        chars[i + 1] = " "
+                    i += 2
+                    continue
+                if len(quote) == 3 and line.startswith(quote, i):
+                    for j in range(3):
+                        if i + j < n:
+                            chars[i + j] = " "
+                    quote = None
+                    i += 3
+                    continue
+                if ch == quote[0]:
+                    for j in range(len(quote)):
+                        if i + j < n:
+                            chars[i + j] = " "
+                    q = quote
+                    quote = None
+                    i += len(q)
+                    continue
+                chars[i] = " "
+                i += 1
+                continue
+            window = line[i:i + 3]
+            if window in ('"' + '"' * 2, "'" + "'" * 2):
+                for j in range(3):
+                    if i + j < n:
+                        chars[i + j] = " "
+                quote = window
+                i += 3
+                continue
+            if ch in ('"', "'"):
+                quote = ch * 3 if window == ch * 3 else ch
+                chars[i] = " "
+                i += len(quote)
+                continue
+            if ch == "#":
+                j = i
+                while j < n and line[j] != chr(10):
+                    chars[j] = " "
+                    j += 1
+                break
+            if ch == "/" and line[i:i + 2] == "//":
+                j = i
+                while j < n and line[j] != chr(10):
+                    chars[j] = " "
+                    j += 1
+                break
+            i += 1
+        return "".join(chars)
+
+    def _computed_indent(self, language, stripped, indent, previous_masked, size):
+        previous_indent = re.match(r"^[ \t]*", previous_masked).group(0)
+        if language == "python":
+            if not stripped and previous_masked.rstrip().endswith(":"):
+                return previous_indent + " " * size
+            if stripped.endswith(":"):
+                return indent + " " * size
+            if (stripped.split(None, 1)[0:1] and
+                    stripped.split(None, 1)[0] in {"return", "pass", "break",
+                                                  "continue", "raise", "elif",
+                                                  "else", "except", "finally"} and
+                    len(indent) > len(previous_indent)):
+                return previous_indent
+            return indent
+        result = indent
+        if stripped.endswith("{"):
+            result = indent + " " * size
+        if stripped.startswith(("}", ")", "]")) and len(result) > len(previous_indent):
+            result = previous_indent
+        return result
 
     def _auto_indent(self, event=None):
         if not self.editor_autopair_var.get():
             return None
         widget = event.widget if event else self.code_text
+        selection = widget.tag_ranges("sel")
+        if selection:
+            start, end = str(selection[0]), str(selection[1])
+            line = int(start.split(".")[0])
+            line_start = "%d.0" % line
+            current = widget.get(line_start, start)
+            indent = re.match(r"^[ \t]*", current).group(0)
+            stripped = self._mask_code_line(current).rstrip()
+            language = self.lang_var.get()
+            size = self._indent_size()
+            previous, _previous_line = self._previous_nonempty_line(widget, line)
+            indent = self._computed_indent(language, stripped, indent,
+                                          self._mask_code_line(previous), size)
+            widget.replace(start, end, "\n" + indent)
+            widget.mark_set("insert", start)
+            return "break"
         index = widget.index("insert")
-        line = index.split(".")[0]
-        text = widget.get("%s.0" % line, index)
-        indent = re.match(r"^[ \t]*", text).group(0)
+        line = int(index.split(".")[0])
+        current = widget.get("%s.0" % line, index)
+        indent = re.match(r"^[ \t]*", current).group(0)
+        stripped = self._mask_code_line(current).rstrip()
+        language = self.lang_var.get()
+        size = self._indent_size()
+        previous, _previous_line = self._previous_nonempty_line(widget, line)
+        indent = self._computed_indent(language, stripped, indent,
+                                      self._mask_code_line(previous), size)
         widget.insert("insert", "\n" + indent)
         return "break"
 
@@ -1254,12 +1762,389 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         if before in pairs and pairs[before] == after:
             widget.delete("%s-1c" % index, "%s+1c" % index)
             return "break"
+        line = int(index.split(".")[0])
+        line_start = "%d.0" % line
+        prefix = widget.get(line_start, index)
+        if not prefix.strip():
+            line_text = widget.get(line_start, "%d.end" % line)
+            current_indent = line_text[:len(line_text) - len(line_text.lstrip(" \t"))]
+            previous_text, _number = self._previous_nonempty_line(widget, max(1, line - 1))
+            previous_masked = self._mask_code_line(previous_text)
+            previous_indent = re.match(r"^[ \t]*", previous_text).group(0) if previous_masked.strip() else ""
+            remove = len(current_indent) - len(previous_indent)
+            if remove > 0:
+                widget.delete(line_start, "%d.%d" % (line, remove))
+                return "break"
         return None
+
+    def _paste_code(self, event=None):
+        try:
+            text = self.code_text.clipboard_get()
+        except Exception:
+            return None
+        text = _normalize_newlines(text)
+        if self.code_text.tag_ranges("sel"):
+            self.code_text.replace("sel.first", "sel.last", text)
+        else:
+            self.code_text.insert("insert", text)
+        return "break"
 
     def _index_to_offset(self, text, index):
         line, column = index.split(".")
         lines = text.splitlines(True)
         return sum(len(value) for value in lines[:int(line) - 1]) + int(column)
+
+    def _update_bracket_match(self):
+        widget = getattr(self, "code_text", None)
+        if not widget:
+            return
+        widget.tag_remove("bracketmatch", "1.0", "end")
+        index = widget.index("insert")
+        pairs = {"(": ")", "[": "]", "{": "}"}
+        closers = {")": "(", "]": "[", "}": "{"}
+        previous = widget.get("%s-1c" % index, index)
+        following = widget.get(index, "%s+1c" % index)
+        if previous in closers:
+            target = previous
+            matching = closers[target]
+            forward = False
+            closer = widget.index("%s-1c" % index)
+        elif following in pairs:
+            target = following
+            matching = pairs[target]
+            forward = True
+        else:
+            return
+        text = widget.get("1.0", "end-1c")
+        masked = self._mask_code_line(text)
+        if forward:
+            opener_off = self._index_to_offset(text, index)
+            depth = 0
+            opener_off_final = opener_off
+            i = opener_off
+            while i < len(masked):
+                ch = masked[i]
+                if ch == target:
+                    if depth == 0:
+                        opener_off_final = i
+                    depth += 1
+                elif ch == matching:
+                    if depth == 1:
+                        first = self._offset_to_index(text, opener_off_final)
+                        second = self._offset_to_index(text, i)
+                        widget.tag_add("bracketmatch", first, "%s+1c" % first)
+                        widget.tag_add("bracketmatch", second, "%s+1c" % second)
+                        return
+                    depth -= 1
+                i += 1
+        else:
+            closer_off = self._index_to_offset(text, closer)
+            depth = 0
+            i = closer_off
+            while i >= 0:
+                ch = masked[i]
+                if ch == target:
+                    depth += 1
+                elif ch == matching:
+                    if depth == 1:
+                        first = self._offset_to_index(text, i)
+                        second = self._offset_to_index(text, closer_off)
+                        widget.tag_add("bracketmatch", first, "%s+1c" % first)
+                        widget.tag_add("bracketmatch", second, "%s+1c" % second)
+                        return
+                    depth -= 1
+                i -= 1
+
+    def _offset_to_index(self, text, offset):
+        lines = text.split(chr(10))
+        pos = 0
+        for i, line in enumerate(lines):
+            end = pos + len(line)
+            if offset < end:
+                return "%d.%d" % (i + 1, max(0, offset - pos))
+            pos = end + 1
+        return "%d.%d" % (len(lines), 0)
+
+    def _find_in_code(self, needle, direction=1):
+        widget = getattr(self, "code_text", None)
+        if not widget or not needle:
+            return
+        start = widget.index("insert")
+        if direction > 0:
+            pos = widget.search(needle, start, stopindex="end")
+            if not pos:
+                pos = widget.search(needle, "1.0", stopindex=start)
+        else:
+            try:
+                pos = widget.search(needle, "%s-1c" % start, backwards=True,
+                                   stopindex="1.0")
+            except Exception:
+                pos = None
+            if not pos:
+                try:
+                    pos = widget.search(needle, "end-1c", backwards=True,
+                                       stopindex=start)
+                except Exception:
+                    pos = None
+        if pos:
+            widget.tag_remove("search", "1.0", "end")
+            widget.tag_add("search", pos, "%s+%dc" % (pos, len(needle)))
+            widget.mark_set("insert", pos)
+            widget.see(pos)
+
+    def _syntax_clicked(self, event=None):
+        """Clicking 'Syntax: OK' does nothing; clicking an error jumps to it."""
+        if not getattr(self, "_syntax_error_line", 0):
+            return
+        self._goto_line(self._syntax_error_line)
+
+    def _goto_line(self, line):
+        widget = getattr(self, "code_text", None)
+        if not widget:
+            return
+        count = widget.get("1.0", "end-1c").count("\n") + 1
+        try:
+            line = int(line)
+        except (TypeError, ValueError):
+            return
+        line = max(1, min(line, count))
+        widget.mark_set("insert", "%d.0" % line)
+        widget.see("insert")
+        widget.focus_force()
+        self._update_current_line()
+        self._update_bracket_match()
+
+    def _auto_pair(self, event=None):
+        if not self.editor_autopair_var.get() or not getattr(event, "char", ""):
+            return None
+        char = event.char
+        pairs = {"(": ")", "[": "]", "{": "}", '"': '"', "'": "'"}
+        closers = {")", "]", "}"}
+        quotes = {'"', "'"}
+        widget = event.widget if event is not None else self.code_text
+        index = widget.index("insert")
+        before = widget.get("%s-1c" % index, index)
+        after = widget.get(index, "%s+1c" % index)
+        has_selection = bool(widget.tag_ranges("sel"))
+
+        if has_selection:
+            # wrap selection in the pair
+            if char in pairs:
+                start, end = widget.tag_ranges("sel")
+                selected = widget.get(start, end)
+                widget.delete(start, end)
+                widget.insert(start, char + selected + pairs[char])
+                widget.tag_add("sel", "%s+%dc" % (start, 1),
+                               "%s+%dc" % (start, 1 + len(selected)))
+                return "break"
+            return None
+
+        # closing char with empty selection moves over instead of inserting
+        if after == char and (char in closers or char in quotes):
+            # 5.3: typing 3rd quote in ""| -> produce triple quote, not move-over
+            if char in quotes:
+                # check if this is 3rd quote: before is same quote and before-before is same quote
+                before2 = widget.get("%s-2c" % index, "%s-1c" % index)
+                if before == char and before2 == char:
+                    # already triple? """|""" - move over is right
+                    before3 = widget.get("%s-3c" % index, "%s-2c" % index)
+                    if before3 == char:
+                        widget.mark_set("insert", "insert+1c")
+                        return "break"
+                    # create triple: we have ""|"  -> become """|"""
+                    widget.insert(index, char + char + char)
+                    widget.mark_set("insert", "insert-2c")
+                    return "break"
+            widget.mark_set("insert", "insert+1c")
+            return "break"
+
+        if char in quotes:
+            # 5.3: triple quote creation when at ""| (2 before, none after in auto-close sense)
+            before2 = widget.get("%s-2c" % index, "%s-1c" % index)
+            if before == char and before2 == char:
+                # typing 3rd quote -> triple-quoted string
+                widget.insert(index, char * 4)
+                widget.mark_set("insert", "%s+1c" % index)
+                return "break"
+            # no double-quote after quote
+            if before in quotes:
+                return "break"
+            # quote pairing after string prefix (r,b,f,u,rb,br,fr,rf) when prefix starts token
+            # 6.1: string-prefix pairing is a Python-only behaviour; in every other
+            # language a quote that follows an identifier character never pairs.
+            if before.isalnum() or before == "_":
+                prefix_ok = False
+                if (self.lang_var.get() or "").lower() == "python":
+                    b1 = before.lower()
+                    if b1 in "rbfu":
+                        b2 = widget.get("%s-2c" % index, "%s-1c" % index)
+                        if b2 == "" or not (b2.isalnum() or b2 == "_"):
+                            prefix_ok = True
+                        else:
+                            # check 2-char prefix like rb, br, fr, rf
+                            b2l = b2.lower()
+                            two = b2l + b1
+                            if two in ("rb", "br", "fr", "rf"):
+                                b3 = widget.get("%s-3c" % index, "%s-2c" % index)
+                                if b3 == "" or not (b3.isalnum() or b3 == "_"):
+                                    prefix_ok = True
+                if not prefix_ok:
+                    return None
+            # no quote inside a string
+            if self._in_string_before(widget, index):
+                return None
+            widget.insert(index, char + char)
+            widget.mark_set("insert", "insert-1c")
+            return "break"
+
+        if char in pairs:
+            widget.insert(index, char + pairs[char])
+            widget.mark_set("insert", "insert-1c")
+            return "break"
+
+        return None
+
+    def _in_string_before(self, widget, index):
+        """True if `index` sits inside an open string (masked scan)."""
+        text = widget.get("1.0", index)
+        sentinel = chr(0)
+        masked = self._mask_code_line(text + sentinel)
+        return len(masked) > 0 and masked[-1] != sentinel
+
+    def _comment_prefix(self):
+        """Comment prefix for the current language (# Python, // C/C++/Java/JS/TS/Go/Rust/PHP)."""
+        lang = (self.lang_var.get() or "").lower()
+        if lang in ("c", "cpp", "c++", "java", "javascript", "typescript",
+                    "go", "rust", "php", "csharp", "c#", "scala", "kotlin",
+                    "swift", "dart"):
+            return "//"
+        return "#"
+
+    def _toggle_comment(self, event=None):
+        widget = self.code_text
+        prefix = self._comment_prefix()
+        selection = widget.tag_ranges("sel")
+        saved_selection = None
+        if selection:
+            start, end = selection
+            saved_selection = (str(start), str(end))
+            first = int(str(start).split(".")[0])
+            last = int(str(end).split(".")[0])
+            if str(end).endswith(".0") and last > first:
+                last -= 1
+        else:
+            first = last = int(widget.index("insert").split(".")[0])
+        marker = prefix + " "
+        original_lines = []
+        for line in range(first, last + 1):
+            original_lines.append(widget.get("%d.0" % line, "%d.end" % line))
+        # Comment all selected lines unless every non-blank line is already
+        # commented; then uncomment all. Blank lines are skipped.
+        non_blank = [t for t in original_lines if t.strip()]
+        all_commented = bool(non_blank) and all(
+            t.lstrip(" \t").startswith(prefix) for t in non_blank)
+        new_lines = []
+        for text in original_lines:
+            if not text.strip():
+                new_lines.append(text)  # skip blank lines
+                continue
+            leading = len(text) - len(text.lstrip(" "))
+            body = text[leading:]
+            if all_commented:
+                if body.startswith(marker):
+                    new_text = text[:leading] + body[len(marker):]
+                elif body.startswith(prefix):
+                    new_text = text[:leading] + body[len(prefix):].lstrip(" ")
+                else:
+                    new_text = text
+                new_lines.append(new_text)
+            else:
+                new_lines.append(text[:leading] + marker + text[leading:])
+        # one undo step for the whole toggle
+        widget.edit_separator()
+        widget.replace("%d.0" % first, "%d.end" % last, chr(10).join(new_lines))
+        widget.edit_separator()
+        if saved_selection is not None:
+            widget.tag_remove("sel", "1.0", "end")
+            widget.tag_add("sel", saved_selection[0], saved_selection[1])
+        return "break"
+
+    def _find_in_code_prompt(self, event=None):
+        needle = simpledialog.askstring("Find in code", "Find:",
+                                        parent=self.code_text)
+        if needle:
+            self._find_in_code(needle, 1)
+        return "break"
+
+    def _goto_line_prompt(self, event=None):
+        number = simpledialog.askinteger("Go to line", "Line number:",
+                                         parent=self.code_text)
+        if number is not None:
+            self._goto_line(number)
+        return "break"
+
+    def run_code(self):
+        if not getattr(self, "editor_run_var", tk.BooleanVar(value=True)).get():
+            messagebox.showwarning("Run code",
+                                  "Enable Run code in Editor settings first.")
+            return
+        try:
+            code = self._code()
+        except ValueError:
+            code = ""
+        if not code.strip():
+            self.run_output_text.configure(state="normal")
+            self.run_output_text.delete("1.0", "end")
+            self.run_output_text.insert("1.0", "No code to run.")
+            self.run_output_text.configure(state="disabled")
+            self.status.set("No code to run")
+            return
+        self.run_btn.configure(state="disabled")
+        self.status.set("Running code...")
+        self.run_output_text.configure(state="normal")
+        self.run_output_text.delete("1.0", "end")
+        self.run_output_text.insert("1.0", "Running...")
+        self.run_output_text.configure(state="disabled")
+        self._run_result = None
+        self._run_poll_after = self.after(50, self._poll_run_code)
+
+        def worker():
+            try:
+                with tempfile.TemporaryDirectory(prefix="insert-code-run-") as wd:
+                    result = subprocess.run(
+                        [sys.executable, "-c", code], cwd=wd,
+                        capture_output=True, text=True, timeout=10)
+                output = "exit %d\n" % result.returncode
+                if result.stdout:
+                    output += result.stdout
+                if result.stderr:
+                    output += result.stderr
+            except subprocess.TimeoutExpired:
+                output = "Timed out after 10 seconds."
+            except Exception as exc:
+                output = "Error: %s" % exc
+            self._run_result = output
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _poll_run_code(self):
+        self._run_poll_after = None
+        if self._run_result is None:
+            self._run_poll_after = self.after(50, self._poll_run_code)
+            return
+        self._finish_run(self._run_result)
+        self._run_result = None
+
+    def _finish_run(self, output):
+        self.run_output_text.configure(state="normal")
+        self.run_output_text.delete("1.0", "end")
+        self.run_output_text.insert("1.0", output)
+        self.run_output_text.configure(state="disabled")
+        self.status.set("Run finished")
+        if getattr(self, "editor_run_var", None) and self.editor_run_var.get():
+            self.run_btn.configure(state="normal")
+        self._apply_editor_settings()
+        self._update_action_states()
 
     def _code_without_ghost(self):
         text = self.code_text.get("1.0", "end-1c")
@@ -1284,8 +2169,11 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         if not self.editor_ghost_var.get() or not getattr(self, "code_text", None):
             return
         line = self.code_text.get("insert linestart", "insert")
-        match = re.search(r"[A-Za-z_][A-Za-z_0-9]*$", line)
+        match = re.search(r"(?<![A-Za-z_0-9])[A-Za-z_][A-Za-z_0-9]*$", line)
         if not match or len(match.group(0)) < 2:
+            return
+        following = self.code_text.get("insert", "insert+1c")
+        if following and (following.isalnum() or following == "_"):
             return
         prefix = match.group(0)
         words = KEYWORDS.get(self.lang_var.get(), KEYWORDS["python"])
@@ -1310,9 +2198,41 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
             return "break"
         return None
 
+    def _unindent_selection(self, event=None):
+        widget = self.code_text
+        size = self._indent_size()
+        selection = widget.tag_ranges("sel")
+        if selection:
+            start, end = selection
+            first = int(str(start).split(".")[0])
+            last = int(str(end).split(".")[0])
+            if str(end).endswith(".0") and last > first:
+                last -= 1
+        else:
+            first = last = int(widget.index("insert").split(".")[0])
+        for line in range(first, last + 1):
+            text = widget.get("%d.0" % line, "%d.end" % line)
+            remove = min(size, len(text) - len(text.lstrip(" ")))
+            if remove:
+                widget.delete("%d.0" % line, "%d.%d" % (line, remove))
+        return "break"
+
     def _accept_ghost(self, event=None):
         if not getattr(self, "ghost_word", ""):
-            return None
+            size = self._indent_size()
+            widget = self.code_text
+            if widget.tag_ranges("sel"):
+                start, end = widget.tag_ranges("sel")
+                first = int(str(start).split(".")[0])
+                last = int(str(end).split(".")[0])
+                end_str = str(end)
+                if end_str.endswith(".0") and last > first:
+                    last -= 1
+                for line in range(last, first - 1, -1):
+                    widget.insert("%d.0" % line, " " * size)
+            else:
+                widget.insert("insert", " " * size)
+            return "break"
         widget = self.code_text
         prefix = widget.get("insert linestart", "insert")
         match = re.search(r"[A-Za-z_][A-Za-z_0-9]*$", prefix)
@@ -1340,15 +2260,20 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
                 ("Auto-indent and pairing", self.editor_autopair_var),
                 ("Inline ghost suggestions (Tab to accept)", self.editor_ghost_var),
                 ("Highlight code blocks in preview", self.preview_highlight_var),
+                ("Enable Run code", self.editor_run_var),
         )):
             ttk.Checkbutton(frame, text=label, variable=var,
                             command=self._apply_editor_settings
                             ).grid(row=row, column=0, sticky="w")
-        ttk.Label(frame, text="Context lines:").grid(row=5, column=0, sticky="w", pady=(8, 0))
+        ttk.Label(frame, text="Indent size:").grid(row=6, column=0, sticky="w", pady=(8, 0))
+        ttk.Spinbox(frame, from_=2, to=8, width=4,
+                    textvariable=self.editor_indent_var
+                    ).grid(row=6, column=1, sticky="w", pady=(8, 0))
+        ttk.Label(frame, text="Context lines:").grid(row=7, column=0, sticky="w", pady=(8, 0))
         ttk.Spinbox(frame, from_=0, to=4, width=4,
                     textvariable=self.context_lines_var,
                     command=lambda: (self._refresh_context_width(), self.rebuild_preview())
-                    ).grid(row=5, column=1, sticky="w", pady=(8, 0))
+                    ).grid(row=7, column=1, sticky="w", pady=(8, 0))
         ttk.Button(top, text="Close", command=top.destroy).pack(pady=8)
 
     def _on_code_edited(self, event=None):
@@ -1358,20 +2283,13 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         self._update_action_states()
 
     def _schedule_syntax_check(self):
-        if self._syntax_after is not None:
-            self.after_cancel(self._syntax_after)
-        self._syntax_after = self.after(300, self._check_syntax)
+        self._schedule_syntax_idle()
 
     def _check_syntax(self):
-        if self._syntax_after is not None:
-            try:
-                self.after_cancel(self._syntax_after)
-            except Exception:
-                pass
         self._syntax_after = None
-        self._highlight_code()
         self._update_current_line()
         code = self._code_without_ghost()
+        self._syntax_error_line = 0
         if not code.strip():
             self.syntax_var.set("Syntax: empty")
             self.syntax_label.configure(foreground="#666666")
@@ -1383,6 +2301,7 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         try:
             ast.parse(code)
         except SyntaxError as exc:
+            self._syntax_error_line = exc.lineno or 0
             self.syntax_var.set("Syntax: error (line %s)" % exc.lineno)
             self.syntax_label.configure(foreground="#c00000")
         else:
@@ -1403,15 +2322,10 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
             self.status.set("Document not found: " + path)
             return
         try:
-            self.rows = engine.describe_body(path)
-            _, data = engine.load(path)
-            self.para_info = engine.describe_paragraphs(data)
-            self.code_flags = engine.detect_code_blocks(data)
-            self.history = [
-                (item["path"], item["label"])
-                for item in engine.list_backups(path)
-                if item["name"] != os.path.basename(path) + ".bak"
-            ]
+            # 6.1: one load + one parse per GUI action
+            self.rows, self.para_info, self.code_flags = engine.read_document(path)
+            # NOTE: undo history is kept in memory in change order; it is never
+            # rebuilt from the backups folder (and redo points stay out of it).
         except Exception as exc:
             messagebox.showerror("Cannot read document", str(exc))
             return
@@ -1445,7 +2359,7 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
                                    "The selected paragraph is not part of an inserted code block.")
             return
         start, count = block
-        source = self.last_output or self.doc_var.get().strip()
+        source = self._current_document_path()
         try:
             _, data = engine.load(source)
             text = engine.code_block_text(data, start, count)
@@ -1456,8 +2370,9 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         self.code_text.insert("1.0", text)
         self.code_source.set("Source: code block #%d" % start)
         self.code_block_target = (start, count)
+        self._update_code_block_state()
         self._schedule_syntax_check()
-        self.status.set("Editing code block #%d — click Insert code to replace it" % start)
+        self.status.set("Editing code block #%d — Insert will replace it." % start)
 
     def match_previous_heading(self):
         """Re-point the selected heading at the previous heading's list."""
@@ -1480,7 +2395,7 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
             messagebox.showwarning("Match heading", "No earlier numbered heading found.")
             return
         idx = self.selected
-        source = self.last_output or self.doc_var.get().strip()
+        source = self._current_document_path()
         self._record_history(source, "match heading numbering")
         try:
             backup_path = engine.set_paragraph_numbering(
@@ -1499,7 +2414,7 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
 
     def fix_heading_lists(self):
         """Detect headings of one style on different lists and unify them."""
-        source = self.last_output or self.doc_var.get().strip()
+        source = self._current_document_path()
         if not source or not os.path.isfile(source):
             messagebox.showwarning("Fix headings", "No document loaded.")
             return
@@ -1546,7 +2461,7 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
             messagebox.showwarning(
                 "Copy style", "Ctrl+click other paragraphs first, then click Copy style.")
             return
-        source = self.last_output or self.doc_var.get().strip()
+        source = self._current_document_path()
         self._record_history(source, "copy style to selection")
         try:
             changed, backup_path = engine.copy_paragraph_format(
@@ -1560,7 +2475,7 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         self.status.set("Copied style to %d paragraph(s)" % changed)
 
     def open_backups(self):
-        source = self.last_output or self.doc_var.get().strip()
+        source = self._current_document_path()
         backups = engine.list_backups(source)
         if not backups:
             messagebox.showwarning("Backups", "No backups found for this document.")
@@ -1568,7 +2483,7 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         BackupDialog(self, source, backups)
 
     def open_table_cell(self):
-        source = self.last_output or self.doc_var.get().strip()
+        source = self._current_document_path()
         if not source or not os.path.isfile(source):
             messagebox.showwarning("Table cell", "Choose a valid Word document first.")
             return
@@ -1583,7 +2498,7 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
 
     def open_page_preview(self):
         """Opt-in: render the actual document pages through LibreOffice."""
-        source = self.last_output or self.doc_var.get().strip()
+        source = self._current_document_path()
         if not source or not os.path.isfile(source):
             messagebox.showwarning("Page preview", "Choose a valid Word document first.")
             return
@@ -1637,7 +2552,7 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
                     i += 1
                 source = "\n".join(self.rows[k][1] for k in range(start, i))
                 language = engine.guess_language(source)
-                lines = engine.tokenize_lines(source, language)
+                lines = self._tokens_for(source, language)
                 for offset, index in enumerate(range(start, i)):
                     if offset < len(lines):
                         code_tokens[index] = lines[offset]
@@ -1723,6 +2638,7 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         self.selected = idx
         if self.code_block_target and idx not in self.code_flags:
             self.code_block_target = None
+            self._update_code_block_state()
             self.status.set("Code block edit cancelled.")
         self._apply_current()
         if idx in self.display_rows:
@@ -1839,7 +2755,7 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         return theme, self.font_var.get().strip() or default_font(), size * 2, fill
 
     def open_structured(self):
-        doc = self.doc_var.get().strip()
+        doc = self._current_document_path()
         if not doc or not os.path.isfile(doc):
             messagebox.showerror("Structured text", "Choose a valid Word document first.")
             return
@@ -1897,7 +2813,7 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         ttk.Button(top, text="Close", command=top.destroy).pack(pady=6)
 
     def insert(self):
-        doc = self.doc_var.get().strip()
+        doc = self._current_document_path()
         if not doc or not os.path.isfile(doc):
             messagebox.showerror("Insert", "Choose a valid Word document first.")
             return
@@ -1908,7 +2824,7 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         replacing = self.code_block_target is not None
         start = self.code_block_target[0] if replacing else None
         old_count = self.code_block_target[1] if replacing else None
-        source = self.last_output or doc
+        source = doc
         try:
             code = self._code()
             if self.lang_var.get() == "python":
@@ -1928,6 +2844,16 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
                     source, start, old_count, code, out=out, theme=theme,
                     font=font_name, size=size, fill=fill,
                     backup=self.backup_var.get(), language=self.lang_var.get())
+            elif self.place_var.get() == "replace":
+                info = self.para_info.get(self.selected, {}) or {}
+                style = info.get("style") or None
+                numbering = "keep"
+                level = int(info.get("ilvl") or 0)
+                changed, backup_path = engine.edit_paragraph(
+                    source, inserted_at, text=code, style=style, numbering=numbering,
+                    level=level, font=font_name, size=size, bold=False, color=None,
+                    italic=False, out=out, backup=self.backup_var.get())
+                count = 1 if changed else 0
             else:
                 count, backup_path = engine.insert_code(
                     doc, code, inserted_at, out=out, theme=theme,
@@ -1939,21 +2865,33 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
             return
 
         target = out or source
-        self.last_output = target
-        self.code_block_target = None
+        if out:
+            self._activate_document(target, keep_history=True)
+            self.mode_var.set("backup")
+            self.out_var.set("")
+        else:
+            self.last_output = None
+            self.doc_var.set(target)
+            self.code_block_target = None
+            self._update_code_block_state()
+            self.refresh()
         extra = "\nBackup saved as " + backup_path if backup_path else ""
         if replacing:
             messagebox.showinfo(
                 "Done", "Replaced code block #%d with %d highlighted lines%s"
                 % (start, count, extra))
             self.status.set("Replaced code block #%d (%d lines)" % (start, count))
-            self.refresh()
             self.select_row(min(start + 1, len(self.rows) - 1), scroll=True)
+            return
+        if self.place_var.get() == "replace":
+            messagebox.showinfo("Done", "Replaced paragraph #%d with inserted content%s"
+                                % (inserted_at, extra))
+            self.status.set("Replaced paragraph #%d" % inserted_at)
+            self.select_row(inserted_at, scroll=True)
             return
         messagebox.showinfo("Done", "Inserted %d highlighted lines after paragraph #%d\ninto %s%s"
                             % (count, inserted_at, target, extra))
         self.status.set("Inserted %d lines into %s" % (count, os.path.basename(target)))
-        self.refresh()
         self.select_row(inserted_at + 1, scroll=True)
 
 
@@ -1962,9 +2900,15 @@ NUMBERING_LABELS = [
     ("Keep existing", "keep"),
     ("Continue previous", "continue"),
     ("1. 2. 3.", "decimal"),
+    ("1) 2) 3)", "1)"),
+    ("(a) (b) (c)", "(a)"),
+    ("a. b. c.", "a."),
     ("a) b) c)", "lowerLetter"),
+    ("A. B. C.", "A."),
     ("A) B) C)", "upperLetter"),
     ("i) ii) iii)", "lowerRoman"),
+    ("I. II. III.", "upperRoman"),
+    ("1 / 1.1 / 1.1.1 (legal)", "legal"),
     ("• bullet", "bullet"),
 ]
 NUMBERING_MAP = dict(NUMBERING_LABELS)
@@ -2103,7 +3047,9 @@ class StructuredDialog(tk.Toplevel):
             self.row_frames = self.row_frames[:1]
             if not self.row_frames:
                 return
-            _, text, style, numbering, level = self.row_frames[0]
+            row0 = self.row_frames[0]
+            _, text, style, numbering, level = row0[:5]
+            start_widget = row0[5] if len(row0) > 5 else None
             text.delete(0, "end")
             text.insert(0, self.info.get("text", ""))
             current_style = self.info.get("style") or "Normal"
@@ -2115,6 +3061,8 @@ class StructuredDialog(tk.Toplevel):
             else:
                 numbering.set("None")
             level.set(str(int(self.info.get("level", 0)) + 1))
+            if start_widget:
+                start_widget.set(str(self.info.get("start", 1)))
         elif self.row_frames:
             self.row_frames[0][3].set("A) B) C)")
 
@@ -2140,8 +3088,13 @@ class StructuredDialog(tk.Toplevel):
                           "List level 1–4")
         level.set(values.get("level", "1"))
         level.pack(side="left", padx=4)
+        ttk.Label(f, text="Start").pack(side="left", padx=(4, 0))
+        start = self._tip(ttk.Spinbox(f, from_=1, to=999, width=4),
+                          "Start number for a new list (default 1)")
+        start.set(str(values.get("start", 1)))
+        start.pack(side="left", padx=2)
         ttk.Button(f, text="×", width=3, command=lambda: self.remove_row(f)).pack(side="left")
-        self.row_frames.append((f, text, style, numbering, level))
+        self.row_frames.append((f, text, style, numbering, level, start))
 
     def remove_row(self, frame):
         for i, row in enumerate(self.row_frames):
@@ -2166,12 +3119,18 @@ class StructuredDialog(tk.Toplevel):
 
     def _gather(self):
         blocks = []
-        for _, text, style, numbering, level in self.row_frames:
+        for row in self.row_frames:
+            _, text, style, numbering, level = row[:5]
+            start_widget = row[5] if len(row) > 5 else None
             value = text.get().strip()
             if not value:
                 continue
             style_id = None if style.get() == "Normal" else style.get()
             font, size = self._font_size(style_id)
+            try:
+                start = int(start_widget.get()) if start_widget else 1
+            except Exception:
+                start = 1
             blocks.append({
                 "text": value,
                 "style": style_id,
@@ -2179,6 +3138,7 @@ class StructuredDialog(tk.Toplevel):
                 "level": int(level.get()) - 1,
                 "font": font,
                 "size": size,
+                "start": max(1, start),
             })
         return blocks
 
@@ -2198,8 +3158,10 @@ class StructuredDialog(tk.Toplevel):
                 target, "edit paragraph" if editing else "insert structured text")
             if editing:
                 block = blocks[0]
+                text_to_apply = (None if block["text"] == self.info.get("text")
+                                 else block["text"])
                 _, backup_path = engine.edit_paragraph(
-                    self.doc, self.insert_at, text=block["text"],
+                    self.parent_app._current_document_path(), self.insert_at, text=text_to_apply,
                     style=block["style"], numbering=block["numbering"],
                     level=block["level"], font=block["font"], size=block["size"],
                     bold=self.bold_var.get(), color=color,
@@ -2209,7 +3171,7 @@ class StructuredDialog(tk.Toplevel):
                 summary = "Edited paragraph #%d" % self.insert_at
             else:
                 count, backup_path = engine.insert_structured(
-                    self.doc, self.insert_at, blocks,
+                    self.parent_app._current_document_path(), self.insert_at, blocks,
                     out=self.parent_app._output_target(),
                     backup=self.parent_app.backup_var.get(),
                     font=self.font_var.get().strip() or default_font(),
@@ -2396,7 +3358,7 @@ class TableCellDialog(tk.Toplevel):
             theme, font, size, fill = parent._style()
             parent._record_history(self.source, "insert code in table cell")
             count, _ = engine.table_insert_code(
-                self.source, location, code, out=parent._output_target(),
+                parent._current_document_path(), location, code, out=parent._output_target(),
                 theme=theme, font=font, size=size, fill=fill,
                 backup=parent.backup_var.get(), language=parent.lang_var.get())
         except Exception as exc:
@@ -2415,14 +3377,18 @@ class TableCellDialog(tk.Toplevel):
         style = None if self.style_var.get() == "Normal" else self.style_var.get()
         try:
             parent._record_history(self.source, "replace table cell text")
+            out = parent._output_target()
             engine.table_edit_paragraph(
-                self.source, location, text=self.text_var.get(), style=style,
+                parent._current_document_path(), location, text=self.text_var.get(), style=style,
                 numbering=None, font=parent.font_var.get(),
-                size=int(parent.size_var.get()) * 2, backup=parent.backup_var.get())
+                size=int(parent.size_var.get()) * 2, backup=parent.backup_var.get(),
+                out=out)
         except Exception as exc:
             messagebox.showerror("Table cell", str(exc))
             return
-        parent.last_output = self.source
+        parent.last_output = out or self.source
+        if out:
+            parent._activate_document(out, keep_history=True)
         parent.refresh()
         parent.status.set("Replaced table cell paragraph")
         self.destroy()

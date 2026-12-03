@@ -1,7 +1,5 @@
 """Tests for the UI audit: before/after insertion, Open result, Redo and tooltips."""
 import os
-import subprocess
-import sys
 
 import pytest
 

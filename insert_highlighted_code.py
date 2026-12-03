@@ -14,6 +14,7 @@ Dependencies: pip install lxml pygments PyMuPDF
 import argparse
 import copy
 import datetime
+import functools
 import os
 import pathlib
 import platform
@@ -40,7 +41,13 @@ NUMBERING_FORMATS = {
     "lowerLetter": "lowerLetter",
     "upperLetter": "upperLetter",
     "lowerRoman": "lowerRoman",
+    "upperRoman": "upperRoman",
     "bullet": "bullet",
+    "1)": "decimal",
+    "(a)": "lowerLetter",
+    "a.": "lowerLetter",
+    "A.": "upperLetter",
+    "legal": "decimal",
 }
 
 
@@ -102,6 +109,27 @@ def is_comment(ttype):
     return ttype in Token.Comment
 
 
+def _append_text_content(run, text):
+    """Append run content, turning \n into <w:br/> and \t into <w:tab/>.
+
+    <w:t> pieces keep xml:space="preserve" for indentation/leading spaces.
+    """
+    if text is None:
+        return
+    parts = re.split("(\n|\t)", str(text))
+    for part in parts:
+        if part == "":
+            continue
+        if part == "\n":
+            etree.SubElement(run, qn("w:br"))
+        elif part == "\t":
+            etree.SubElement(run, qn("w:tab"))
+        else:
+            node = etree.SubElement(run, qn("w:t"))
+            node.set(XML_SPACE, "preserve")
+            node.text = part
+
+
 def make_run(text, color, font="Consolas", size=20, italic=False):
     """Create one <w:r>: a colored, monospaced piece of text."""
     run = etree.Element(qn("w:r"))
@@ -109,14 +137,12 @@ def make_run(text, color, font="Consolas", size=20, italic=False):
     fonts = etree.SubElement(rpr, etree.QName(W, "rFonts"))
     for attr in ("ascii", "hAnsi", "cs"):
         fonts.set(qn("w:" + attr), font)
+    if italic:
+        etree.SubElement(rpr, qn("w:i"))
     etree.SubElement(rpr, qn("w:color")).set(qn("w:val"), color)
     etree.SubElement(rpr, qn("w:sz")).set(qn("w:val"), str(size))
     etree.SubElement(rpr, qn("w:szCs")).set(qn("w:val"), str(size))
-    if italic:
-        etree.SubElement(rpr, qn("w:i"))
-    node = etree.SubElement(run, qn("w:t"))
-    node.set(XML_SPACE, "preserve")  # keep leading spaces / indentation
-    node.text = text
+    _append_text_content(run, text)
     return run
 
 
@@ -125,6 +151,8 @@ def make_paragraph(tokens, colors=None, font="Consolas", size=20,
     """Create one <w:p> (one code line) containing colored runs."""
     p = etree.Element(qn("w:p"))
     ppr = etree.SubElement(p, qn("w:pPr"))
+    pstyle = etree.SubElement(ppr, qn("w:pStyle"))
+    pstyle.set(qn("w:val"), "CodeBlock")
     shd = etree.SubElement(ppr, qn("w:shd"))
     shd.set(qn("w:val"), "clear")
     shd.set(qn("w:color"), "auto")
@@ -152,12 +180,22 @@ def guess_language(code, fallback="python"):
         return fallback
 
 
+@functools.lru_cache(maxsize=32)
+def _get_lexer(language):
+    """Return a cached Pygments lexer for a language name."""
+    if not language or language == "python":
+        return PythonLexer(stripnl=False)
+    try:
+        return get_lexer_by_name(language, stripnl=False)
+    except TypeError:
+        return get_lexer_by_name(language)
+    except Exception:
+        return PythonLexer(stripnl=False)
+
+
 def tokenize_lines(code, language="python"):
     """Split highlighted code into lines of (text, token_type) pairs."""
-    try:
-        lexer = get_lexer_by_name(language) if language and language != "python" else PythonLexer()
-    except Exception:
-        lexer = PythonLexer()
+    lexer = _get_lexer(language)
     lines = [[]]
     for ttype, value in lex(code, lexer):
         for i, part in enumerate(value.split("\n")):
@@ -185,6 +223,18 @@ def load(path):
         return infos, {name: z.read(name) for name in names}
 
 
+_COMPRESSED_EXTS = {
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico",
+    ".mp4", ".m4v", ".mov", ".avi", ".mkv", ".webm",
+    ".mp3", ".m4a", ".aac", ".ogg", ".wav",  # wav sometimes compressed; safe to store
+    ".zip", ".jar", ".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp",
+}
+
+
+def _is_compressed_media(name):
+    return os.path.splitext(name.lower())[1] in _COMPRESSED_EXTS
+
+
 def save(path, infos, data):
     """Write the package atomically, preserving per-entry ZIP metadata."""
     target = os.path.abspath(os.fspath(path))
@@ -192,9 +242,22 @@ def save(path, infos, data):
     fd, tmp = tempfile.mkstemp(prefix=".insert-code-", suffix=".tmp", dir=directory)
     os.close(fd)
     try:
-        with zipfile.ZipFile(tmp, "w") as z:
+        with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as z:
             for info in infos:
-                z.writestr(info, data[info.filename])
+                entry = zipfile.ZipInfo(info.filename)
+                entry.date_time = info.date_time
+                entry.compress_type = (
+                    zipfile.ZIP_STORED if _is_compressed_media(info.filename)
+                    else zipfile.ZIP_DEFLATED)
+                entry.external_attr = info.external_attr
+                entry.internal_attr = info.internal_attr
+                entry.flag_bits = info.flag_bits
+                entry.comment = info.comment
+                entry.extra = info.extra
+                entry.create_system = info.create_system
+                entry.create_version = info.create_version
+                entry.extract_version = info.extract_version
+                z.writestr(entry, data[info.filename])
         os.replace(tmp, target)
     except Exception:
         if os.path.exists(tmp):
@@ -294,7 +357,7 @@ def copy_paragraph_format(docx_path, source_index, target_indexes,
 
 
 def replace_text(docx_path, old, new, out=None, backup=True, match_case=False):
-    """Replace text in paragraphs, including phrases split across coloured runs."""
+    """Replace text while preserving run order, tabs, breaks and embedded objects."""
     if not old:
         raise ValueError("Search text cannot be empty")
     infos, data = load(docx_path)
@@ -304,43 +367,32 @@ def replace_text(docx_path, old, new, out=None, backup=True, match_case=False):
     changed = 0
     for paragraph in root.iter(qn("w:p")):
         runs = paragraph.findall(qn("w:r"))
-        specs = []          # (character, format key)
-        formats = {}        # format key -> run properties element
-        for key, run in enumerate(runs):
-            rpr = run.find(qn("w:rPr"))
-            formats[key] = rpr
-            for node in run.findall(qn("w:t")):
-                for char in (node.text or ""):
-                    specs.append((char, key))
-        original = "".join(char for char, _ in specs)
-        if not original or not pattern.search(original):
+        nodes = [node for run in runs for node in run.findall(qn("w:t"))]
+        original = "".join(node.text or "" for node in nodes)
+        matches = list(pattern.finditer(original))
+        if not matches:
             continue
+        matched = [False] * len(original)
+        starts = set()
+        for match in matches:
+            starts.add(match.start())
+            for i in range(match.start(), match.end()):
+                matched[i] = True
         rebuilt = []
-        pos = 0
-        for match in pattern.finditer(original):
-            rebuilt.extend(specs[pos:match.start()])
-            key = specs[match.start()][1]
-            rebuilt.extend((char, key) for char in new)
-            pos = match.end()
-        rebuilt.extend(specs[pos:])
-
-        for run in runs:
-            paragraph.remove(run)
-        groups = []
-        for char, key in rebuilt:
-            if groups and groups[-1][1] == key:
-                groups[-1][0].append(char)
-            else:
-                groups.append(([char], key))
-        for chars, key in groups:
-            run = etree.Element(qn("w:r"))
-            rpr = formats.get(key)
-            if rpr is not None:
-                run.append(copy.deepcopy(rpr))
-            node = etree.SubElement(run, qn("w:t"))
-            node.set(XML_SPACE, "preserve")
-            node.text = "".join(chars)
-            paragraph.append(run)
+        index = 0
+        for node in nodes:
+            text = node.text or ""
+            new_text = ""
+            for local, char in enumerate(text):
+                global_index = index + local
+                if global_index in starts:
+                    new_text += new
+                if not matched[global_index]:
+                    new_text += char
+            rebuilt.append(new_text)
+            index += len(text)
+        for node, text in zip(nodes, rebuilt):
+            node.text = text
         changed += 1
     if not changed:
         return 0, None
@@ -422,15 +474,45 @@ def read_style_fonts(data):
     return result
 
 
+CODE_FONTS = {"Consolas", "Courier New", "DejaVu Sans Mono",
+              "Liberation Mono", "Menlo", "Monospace", "Courier"}
+
+
+def _is_code_paragraph(p):
+    """A code block is marked with the CodeBlock paragraph style, or (for
+    pre-existing documents) a shaded paragraph using a monospace font."""
+    ppr = p.find(qn("w:pPr"))
+    if ppr is None:
+        return False
+    pstyle = ppr.find(qn("w:pStyle"))
+    if pstyle is not None and pstyle.get(qn("w:val")) == "CodeBlock":
+        return True
+    shd = ppr.find(qn("w:shd"))
+    fill = shd.get(qn("w:fill")) if shd is not None else None
+    if fill in {None, "auto", "clear", "none", "transparent",
+                "ffffff", "FFFFFF", "000000"}:
+        return False
+    fonts = set()
+    for run in p.findall(qn("w:r")):
+        rpr = run.find(qn("w:rPr"))
+        if rpr is None:
+            continue
+        rfonts = rpr.find(qn("w:rFonts"))
+        if rfonts is not None:
+            for attr in ("ascii", "hAnsi", "cs"):
+                value = rfonts.get(qn("w:" + attr))
+                if value:
+                    fonts.add(value)
+    return bool(fonts & CODE_FONTS)
+
+
 def detect_code_blocks(data):
     """Return the indexes of paragraphs belonging to an inserted code block."""
     root = etree.fromstring(data["word/document.xml"])
     body = root.find(qn("w:body"))
     found = set()
     for i, p in enumerate(body):
-        ppr = p.find(qn("w:pPr"))
-        shd = ppr.find(qn("w:shd")) if ppr is not None else None
-        if shd is not None and shd.get(qn("w:fill")) == "F7F7F7":
+        if _is_code_paragraph(p):
             found.add(i)
     return found
 
@@ -458,22 +540,91 @@ def _next_id(root, tag, attr):
 def _lvl_text(fmt, level):
     if fmt == "bullet":
         return "\u2022"
+    if fmt == "1)":
+        return "%%%d)" % level
+    if fmt == "(a)":
+        return "(%%%d)" % level
+    if fmt == "a.":
+        return "%%%d." % level
+    if fmt == "A.":
+        return "%%%d." % level
+    if fmt == "legal":
+        # multilevel legal: 1. / 1.1 / 1.1.1 / 1.1.1.1 …
+        if level <= 1:
+            return "%1."
+        return ".".join("%%%d" % i for i in range(1, level + 1))
+    if fmt in ("lowerLetter", "upperLetter"):
+        return "%%%d)" % level
     return "%%%d." % level
 
 
-def ensure_numbering(data, fmt, level):
-    """Return a numId for fmt at level, creating a definition if necessary."""
+def _is_true_legal_abstract(abstract):
+    """7.1: True when the abstract is a genuine multilevel legal list.
+
+    A legal abstract must use multiLevelType "multilevel", mark its levels with
+    w:isLgl and carry the nested lvlText patterns ("%1.", "%1.%2", "%1.%2.%3", ...).
+    A plain decimal/letter/roman list must not be reused for legal numbering.
+    """
+    mlt = abstract.find(qn("w:multiLevelType"))
+    if mlt is None or mlt.get(qn("w:val")) != "multilevel":
+        return False
+    levels = {}
+    for lvl in abstract.findall(qn("w:lvl")):
+        levels[int(lvl.get(qn("w:ilvl")) or "0")] = lvl
+    for ilvl in range(0, 3):
+        lvl = levels.get(ilvl)
+        if lvl is None or lvl.find(qn("w:lvlText")) is None:
+            return False
+        if lvl.find(qn("w:lvlText")).get(qn("w:val")) != _lvl_text("legal", ilvl + 1):
+            return False
+    for lvl in abstract.findall(qn("w:lvl")):
+        isgl = lvl.find(qn("w:isLgl"))
+        if isgl is None or isgl.get(qn("w:val")) != "1":
+            return False
+    return True
+
+
+def ensure_numbering(data, fmt, level, start=1, restart=False):
+    """Return a numId for fmt at level, creating a definition if necessary.
+
+    `start` sets the starting number; `restart=True` creates a numId with
+    w:startOverride=start on every level (a new list restarting at 1/a),
+    without touching any existing list.
+    """
     if fmt not in NUMBERING_FORMATS:
         raise ValueError("Unsupported numbering format: %s" % fmt)
+    w_fmt = NUMBERING_FORMATS[fmt]
+    try:
+        start = int(start)
+    except (TypeError, ValueError):
+        start = 1
     if NUMBERING_PART not in data:
         raise ValueError("This document has no word/numbering.xml")
     root = etree.fromstring(data[NUMBERING_PART])
 
     abstract = None
     for candidate in root.findall(qn("w:abstractNum")):
-        if any((lvl.find(qn("w:numFmt")) is not None and
-                lvl.find(qn("w:numFmt")).get(qn("w:val")) == fmt)
-               for lvl in candidate.findall(qn("w:lvl"))):
+        chosen = None
+        for lvl in candidate.findall(qn("w:lvl")):
+            num_fmt_el = lvl.find(qn("w:numFmt"))
+            if num_fmt_el is None or num_fmt_el.get(qn("w:val")) != w_fmt:
+                continue
+            if int(lvl.get(qn("w:ilvl")) or "0") != level:
+                continue
+            chosen = lvl
+            break
+        if chosen is None:
+            continue
+        lvl_text = chosen.find(qn("w:lvlText"))
+        if (lvl_text is not None
+                and lvl_text.get(qn("w:val")) == _lvl_text(fmt, level + 1)):
+            if fmt == "legal":
+                # 7.1: legal reuses a list only when it is a true multilevel legal list
+                if not _is_true_legal_abstract(chosen):
+                    continue
+            elif any(lvl.find(qn("w:isLgl")) is not None for lvl in chosen.findall(qn("w:lvl"))):
+                # 7.1: a plain format never reuses a legal (isLgl-marked) abstract
+                continue
             abstract = candidate
             break
 
@@ -481,12 +632,16 @@ def ensure_numbering(data, fmt, level):
         abstract_id = _next_id(root, "w:abstractNum", "w:abstractNumId")
         abstract = etree.Element(qn("w:abstractNum"))
         abstract.set(qn("w:abstractNumId"), str(abstract_id))
-        etree.SubElement(abstract, qn("w:multiLevelType")).set(qn("w:val"), "hybridMultilevel")
+        multi_val = "multilevel" if fmt == "legal" else "hybridMultilevel"
+        etree.SubElement(abstract, qn("w:multiLevelType")).set(qn("w:val"), multi_val)
         for i in range(9):
             lvl = etree.SubElement(abstract, qn("w:lvl"))
             lvl.set(qn("w:ilvl"), str(i))
-            etree.SubElement(lvl, qn("w:start")).set(qn("w:val"), "1")
-            etree.SubElement(lvl, qn("w:numFmt")).set(qn("w:val"), fmt)
+            etree.SubElement(lvl, qn("w:start")).set(qn("w:val"), str(start))
+            etree.SubElement(lvl, qn("w:numFmt")).set(qn("w:val"), w_fmt)
+            if fmt == "legal":
+                # 6.2: legal numbering is a true multilevel list with arabic numerals
+                etree.SubElement(lvl, qn("w:isLgl")).set(qn("w:val"), "1")
             etree.SubElement(lvl, qn("w:lvlText")).set(
                 qn("w:val"), _lvl_text(fmt, i + 1))
             etree.SubElement(lvl, qn("w:lvlJc")).set(qn("w:val"), "left")
@@ -506,6 +661,11 @@ def ensure_numbering(data, fmt, level):
     num.set(qn("w:numId"), str(num_id))
     ref = etree.SubElement(num, qn("w:abstractNumId"))
     ref.set(qn("w:val"), abstract.get(qn("w:abstractNumId")))
+    if restart or start != 1:
+        for i in range(9):
+            override = etree.SubElement(num, qn("w:lvlOverride"))
+            override.set(qn("w:ilvl"), str(i))
+            etree.SubElement(override, qn("w:startOverride")).set(qn("w:val"), str(start))
     data[NUMBERING_PART] = etree.tostring(
         root, xml_declaration=True, encoding="UTF-8", standalone=True)
     return str(num_id)
@@ -530,16 +690,96 @@ def make_text_run(text, font=None, size=20, bold=False, color=None):
         fonts = etree.SubElement(rpr, etree.QName(W, "rFonts"))
         for attr in ("ascii", "hAnsi", "cs"):
             fonts.set(qn("w:" + attr), font)
-    etree.SubElement(rpr, qn("w:sz")).set(qn("w:val"), str(size))
-    etree.SubElement(rpr, qn("w:szCs")).set(qn("w:val"), str(size))
     if bold:
         etree.SubElement(rpr, qn("w:b"))
     if color:
         etree.SubElement(rpr, qn("w:color")).set(qn("w:val"), color)
-    node = etree.SubElement(run, qn("w:t"))
-    node.set(XML_SPACE, "preserve")
-    node.text = text
+    etree.SubElement(rpr, qn("w:sz")).set(qn("w:val"), str(size))
+    etree.SubElement(rpr, qn("w:szCs")).set(qn("w:val"), str(size))
+    _append_text_content(run, text)
     return run
+
+
+def _apply_text_keep_runs(p, new_text):
+    """Rewrite paragraph text with minimal diff, preserving formatting of
+    unchanged parts and leaving no empty runs."""
+    text_runs = [run for run in p.findall(qn("w:r"))
+                 if run.find(qn("w:t")) is not None]
+    original = "".join(node.text or "" for run in text_runs
+                       for node in run.findall(qn("w:t")))
+    new_text = "" if new_text is None else str(new_text)
+    if not text_runs:
+        run = etree.SubElement(p, qn("w:r"))
+        node = etree.SubElement(run, qn("w:t"))
+        node.set(XML_SPACE, "preserve")
+        node.text = new_text
+        return
+    if new_text == original:
+        return
+
+    pre = 0
+    n = min(len(original), len(new_text))
+    while pre < n and original[pre] == new_text[pre]:
+        pre += 1
+    suf = 0
+    m = min(len(original) - pre, len(new_text) - pre)
+    while suf < m and original[len(original) - 1 - suf] == new_text[len(new_text) - 1 - suf]:
+        suf += 1
+    # rebuild text across runs keeping per-run rPr; unchanged prefix/suffix
+    # stays in its original runs; no empty runs are left.
+    _rewrite_runs_text(text_runs, original, new_text, pre, len(original) - suf if suf else len(original))
+    _remove_empty_runs(p)
+
+
+def _rewrite_runs_text(text_runs, original, new_text, pre, end):
+    # preserve run formatting for unchanged regions outside [pre, end).
+    # Find run containing `pre`, run containing `end`.
+    bounds = []
+    pos = 0
+    for run in text_runs:
+        txt = "".join(node.text or "" for node in run.findall(qn("w:t")))
+        bounds.append((run, pos, pos + len(txt), txt))
+        pos += len(txt)
+
+    keep_pre = [b for b in bounds if b[2] <= pre]
+    keep_suf = [b for b in bounds if b[1] >= end]
+    changed = [b for b in bounds if b not in keep_pre and b not in keep_suf]
+
+    # set changed runs to empty (removed later); put changed text in first changed/new run
+    changed_text = new_text[pre:len(new_text) - (len(original) - end) if (len(original) - end) else len(new_text)]
+    for run, a, b, txt in changed:
+        for node in run.findall(qn("w:t")):
+            node.text = ""
+    if changed_text:
+        if changed:
+            node = changed[0][0].find(qn("w:t"))
+            if node is None:
+                node = etree.SubElement(changed[0][0], qn("w:t"))
+            node.text = changed_text
+            node.set(XML_SPACE, "preserve")
+        else:
+            # insert a new run before suffix runs
+            run = etree.Element(qn("w:r"))
+            node = etree.SubElement(run, qn("w:t"))
+            node.set(XML_SPACE, "preserve")
+            node.text = changed_text
+            anchor = keep_suf[0][0] if keep_suf else None
+            if anchor is not None:
+                anchor.getparent().insert(anchor.getparent().index(anchor), run)
+            else:
+                changed_parent = text_runs[0].getparent() if text_runs else None
+                if changed_parent is not None:
+                    changed_parent.append(run)
+
+
+def _remove_empty_runs(p):
+    for run in list(p.findall(qn("w:r"))):
+        has_text = any((node.text or "") != "" for node in run.findall(qn("w:t")))
+        has_other = (run.find(qn("w:br")) is not None or run.find(qn("w:tab")) is not None
+                     or run.find(qn("w:drawing")) is not None or run.find(qn("w:pict")) is not None
+                     or run.find(qn("w:object")) is not None or run.find(qn("w:fldSimple")) is not None)
+        if not has_text and not has_other:
+            p.remove(run)
 
 
 def structured_paragraph(text, style=None, num_id=None, level=0,
@@ -620,9 +860,50 @@ def read_paragraph_info(data, body, index):
             "level": level, "format": fmt}
 
 
-def describe_body(path):
-    """Return [(index, text, is_image), ...] for every body child."""
+def read_document(path):
+    """Return (rows, para_info, code_flags) from one load and one parse."""
     _, data = load(path)
+    root = etree.fromstring(data["word/document.xml"])
+    body = root.find(qn("w:body"))
+    if body is None:
+        raise ValueError("Invalid document.xml: no <w:body> element")
+    rows = []
+    para_info = {}
+    code_flags = set()
+    for i, el in enumerate(body):
+        if el.tag == qn("w:p"):
+            image = any(a.endswith("}embed")
+                        for node in el.iter() for a in node.attrib)
+            text = paragraph_text(el)
+            rows.append((i, text, image))
+            ppr = el.find(qn("w:pPr"))
+            style = num_id = None
+            ilvl = 0
+            if ppr is not None:
+                node = ppr.find(qn("w:pStyle"))
+                if node is not None:
+                    style = node.get(qn("w:val"))
+                numpr = ppr.find(qn("w:numPr"))
+                if numpr is not None:
+                    node = numpr.find(qn("w:numId"))
+                    if node is not None:
+                        num_id = node.get(qn("w:val"))
+                    node = numpr.find(qn("w:ilvl"))
+                    if node is not None and node.get(qn("w:val")):
+                        ilvl = int(node.get(qn("w:val")))
+            para_info[i] = {"text": text, "image": image, "style": style,
+                            "num_id": num_id, "ilvl": ilvl}
+            if _is_code_paragraph(el):
+                code_flags.add(i)
+        else:
+            rows.append((i, "<%s>" % etree.QName(el).localname, False))
+    return rows, para_info, code_flags
+
+
+def describe_body(path, data=None):
+    """Return [(index, text, is_image), ...] for every body child."""
+    if data is None:
+        _, data = load(path)
     root = etree.fromstring(data["word/document.xml"])
     body = root.find(qn("w:body"))
     if body is None:
@@ -640,10 +921,15 @@ def describe_body(path):
 
 def _insert_code_lines(body, index, lines, colors, font, size, fill, indent,
                        position="after"):
-    start = index + 1 if position == "after" else index
+    sect_pr = body.find(qn("w:sectPr"))
+    limit0 = list(body).index(sect_pr) if sect_pr is not None else len(body)
+    base = max(0, min(int(index), limit0))
+    start = min(base + 1, limit0) if position == "after" else base
     for offset, line in enumerate(lines):
-        body.insert(start + offset,
-                    make_paragraph(line, colors, font, size, fill, indent))
+        sect_pr = body.find(qn("w:sectPr"))
+        limit = list(body).index(sect_pr) if sect_pr is not None else len(body)
+        at = max(0, min(start + offset, limit))
+        body.insert(at, make_paragraph(line, colors, font, size, fill, indent))
 
 
 def insert_code(docx_path, code, after_index, out=None, theme="Editor (Geany-like)",
@@ -662,8 +948,9 @@ def insert_code(docx_path, code, after_index, out=None, theme="Editor (Geany-lik
     if body is None:
         raise ValueError("Invalid document.xml: no <w:body> element")
     children = list(body)
-    if not 0 <= after_index < len(children):
+    if not children:
         raise IndexError("index %d out of range" % after_index)
+    # insertion index is clamped to before any body-level sectPr (item 6)
 
     lines = tokenize_lines(code, language)
     _insert_code_lines(body, after_index, lines, colors, font, size, fill, indent,
@@ -714,6 +1001,16 @@ def replace_code_block(docx_path, start, count, code, out=None,
     return len(lines), backup_path
 
 
+def _insert_index(body, after_index, position="after"):
+    """Clamp insertion index to before any body-level sectPr (end of body)."""
+    sect_pr = body.find(qn("w:sectPr"))
+    limit = list(body).index(sect_pr) if sect_pr is not None else len(body)
+    base = max(0, min(int(after_index), limit))
+    if position == "after":
+        return min(base + 1, limit)
+    return base
+
+
 def insert_structured(docx_path, after_index, blocks, out=None, backup=True,
                       font=None, size=20, bold_headings=True, color=None,
                       position="after"):
@@ -728,11 +1025,16 @@ def insert_structured(docx_path, after_index, blocks, out=None, backup=True,
     if body is None:
         raise ValueError("Invalid document.xml: no <w:body> element")
     children = list(body)
-    if not 0 <= after_index < len(children):
+    if not children:
         raise IndexError("index %d out of range" % after_index)
+    # insertion index is clamped to before any body-level sectPr (item 6)
 
     # Numbering introduced earlier in this same batch can be continued too.
     active_num_id = find_adjacent_num_id(children, after_index)
+
+    # One numId per list batch, not per item; each new list restarts at 1/a.
+    insert_start = _insert_index(body, after_index, position)
+    current_list = None  # (numbering_key, num_id) for the contiguous numbered run
 
     for offset, block in enumerate(blocks, start=1):
         style = block.get("style") or None
@@ -745,16 +1047,26 @@ def insert_structured(docx_path, after_index, blocks, out=None, backup=True,
                 raise ValueError(
                     "No numbered paragraph found next to the insertion point; "
                     "choose a numbering format instead of 'Continue previous'.")
+            current_list = None
         elif numbering:
-            num_id = ensure_numbering(data, numbering, level)
+            # one numId for the whole contiguous list batch, restarted per list
+            if current_list is None or current_list[0] != numbering:
+                start_at = int(block.get("start", 1) or 1)
+                num_id = ensure_numbering(data, numbering, level, start=start_at, restart=True)
+                current_list = (numbering, num_id)
+            else:
+                num_id = current_list[1]
             active_num_id = num_id
         else:
             # Suppress numbering inherited from a heading style (numId 0 = none).
             num_id = "0"
+            current_list = None
         bold = bool(bold_headings and style and style.startswith("Heading"))
         block_font = block.get("font") or font
         block_size = int(block.get("size") or size)
-        at = after_index + offset if position == "after" else after_index + offset - 1
+        sect_pr = body.find(qn("w:sectPr"))
+        limit = list(body).index(sect_pr) if sect_pr is not None else len(body)
+        at = max(0, min(insert_start + offset - 1, limit))
         body.insert(at,
                     structured_paragraph(block.get("text", ""), style, num_id,
                                          level, block_font, block_size, bold, color))
@@ -777,7 +1089,7 @@ def paragraph_info(data, index):
 
 def edit_paragraph(docx_path, index, text=None, style=None, numbering=None,
                    level=0, font=None, size=20, bold=False, color=None,
-                   out=None, backup=True):
+                   italic=False, out=None, backup=True):
     """Restyle and/or rewrite an existing paragraph. Returns (True, backup_path).
 
     numbering: None removes numbering, "keep" preserves it, "continue" uses a
@@ -797,7 +1109,6 @@ def edit_paragraph(docx_path, index, text=None, style=None, numbering=None,
                 "This paragraph contains an image, link, or field and cannot be "
                 "edited safely here.")
 
-    original_text = paragraph_text(p)
     ppr = p.find(qn("w:pPr"))
     if ppr is None:
         ppr = etree.Element(qn("w:pPr"))
@@ -830,17 +1141,88 @@ def edit_paragraph(docx_path, index, text=None, style=None, numbering=None,
         etree.SubElement(numpr, qn("w:ilvl")).set(qn("w:val"), str(use_level))
         etree.SubElement(numpr, qn("w:numId")).set(qn("w:val"), str(num_id))
 
-    for child in list(p):
-        if child is not ppr:
-            p.remove(child)
-    p.append(make_text_run(original_text if text is None else text,
-                           font, size, bold, color))
+    effective_bold = bool(bold and style and style.startswith("Heading"))
+    if text is None:
+        for run in p.findall(qn("w:r")):
+            if run.find(qn("w:t")) is None:
+                continue
+            rpr = run.find(qn("w:rPr"))
+            if rpr is None:
+                rpr = etree.Element(qn("w:rPr"))
+                run.insert(0, rpr)
+            _update_run_rpr(rpr, font=font, size=size, bold=effective_bold, color=color, italic=italic)
+    else:
+        _apply_text_keep_runs(p, text)
+        # formatting of unchanged parts is kept; apply requested run props to remaining runs
+        for run in list(p.findall(qn("w:r"))):
+            rpr = run.find(qn("w:rPr"))
+            if rpr is None:
+                rpr = etree.Element(qn("w:rPr"))
+                run.insert(0, rpr)
+            _update_run_rpr(rpr, font=font, size=size, bold=effective_bold, color=color, italic=italic)
 
     data["word/document.xml"] = etree.tostring(
         root, xml_declaration=True, encoding="UTF-8", standalone=True)
     target = out or docx_path
     backup_path = _finish_write(docx_path, target, infos, data, backup)
     return True, backup_path
+
+
+_RPR_MANAGED = (
+    qn("w:rFonts"),
+    qn("w:b"),
+    qn("w:i"),
+    qn("w:color"),
+    qn("w:sz"),
+    qn("w:szCs"),
+)
+
+
+def _insert_rpr_child(rpr, element, first=False):
+    """Insert an rPr child, keeping the managed OOXML order (rFonts, b, i, color, sz, szCs)."""
+    if first:
+        rpr.insert(0, element)
+        return element
+    last = None
+    for child in list(rpr):
+        if child.tag in _RPR_MANAGED:
+            last = child
+    index = 0 if last is None else rpr.index(last) + 1
+    rpr.insert(index, element)
+    return element
+
+
+def _update_run_rpr(rpr, font=None, size=20, bold=False, color=None, italic=False):
+    """Update run properties in place: create only missing children, never duplicate,
+    and keep the OOXML run-rPr child order (rFonts, b, i, color, sz, szCs)."""
+    if font:
+        fonts = rpr.find(qn("w:rFonts"))
+        if fonts is None:
+            fonts = _insert_rpr_child(rpr, etree.Element(qn("w:rFonts")), first=True)
+        for attr in ("ascii", "hAnsi", "cs"):
+            fonts.set(qn("w:" + attr), font)
+    if bold:
+        b = rpr.find(qn("w:b"))
+        if b is None:
+            _insert_rpr_child(rpr, etree.Element(qn("w:b")))
+    if italic:
+        i = rpr.find(qn("w:i"))
+        if i is None:
+            _insert_rpr_child(rpr, etree.Element(qn("w:i")))
+    if color:
+        color_el = rpr.find(qn("w:color"))
+        if color_el is None:
+            color_el = etree.Element(qn("w:color"))
+            _insert_rpr_child(rpr, color_el)
+        color_el.set(qn("w:val"), color)
+    sz = rpr.find(qn("w:sz"))
+    if sz is None:
+        sz = _insert_rpr_child(rpr, etree.Element(qn("w:sz")))
+    sz.set(qn("w:val"), str(size))
+    szcs = rpr.find(qn("w:szCs"))
+    if szcs is None:
+        szcs = _insert_rpr_child(rpr, etree.Element(qn("w:szCs")))
+    szcs.set(qn("w:val"), str(size))
 
 
 def _set_num_pr(p, num_id, ilvl=0):
@@ -910,7 +1292,7 @@ def fix_heading_numbering(docx_path, out=None, backup=True):
     data["word/document.xml"] = etree.tostring(
         root, xml_declaration=True, encoding="UTF-8", standalone=True)
     target = out or docx_path
-    backup_path = _finish_write(docx_path, target, infos, data, backup)
+    _finish_write(docx_path, target, infos, data, backup)
     master = max(masters)[1]
     return sorted(fixed), master
 
@@ -1032,12 +1414,11 @@ def table_insert_code(docx_path, location, code, position="after",
 
 def table_edit_paragraph(docx_path, location, text=None, style=None,
                          numbering=None, level=0, font=None, size=20,
-                         bold=False, color=None, out=None, backup=True):
+                         bold=False, color=None, italic=False, out=None, backup=True):
     """Restyle or rewrite a paragraph inside a table cell."""
     infos, data = load(docx_path)
     root = etree.fromstring(data["word/document.xml"])
     _, para = _table_paragraph(root, location)
-    original_text = paragraph_text(para)
     ppr = para.find(qn("w:pPr"))
     if ppr is None:
         ppr = etree.Element(qn("w:pPr"))
@@ -1059,11 +1440,37 @@ def table_edit_paragraph(docx_path, location, text=None, style=None,
     numpr = etree.SubElement(ppr, qn("w:numPr"))
     etree.SubElement(numpr, qn("w:ilvl")).set(qn("w:val"), str(level))
     etree.SubElement(numpr, qn("w:numId")).set(qn("w:val"), str(num_id))
-    for child in list(para):
-        if child is not ppr:
-            para.remove(child)
-    para.append(make_text_run(original_text if text is None else text,
-                              font, size, bold, color))
+
+    effective_bold = bool(bold and style and style.startswith("Heading"))
+    if text is None:
+        for run in para.findall(qn("w:r")):
+            if run.find(qn("w:t")) is None:
+                continue
+            rpr = run.find(qn("w:rPr"))
+            if rpr is None:
+                rpr = etree.Element(qn("w:rPr"))
+                run.insert(0, rpr)
+            _update_run_rpr(rpr, font=font, size=size, bold=effective_bold, color=color, italic=italic)
+    else:
+        text_runs = [run for run in para.findall(qn("w:r"))
+                     if run.find(qn("w:t")) is not None]
+        if text_runs:
+            target_run = text_runs[0]
+            for run in text_runs[1:]:
+                for node in run.findall(qn("w:t")):
+                    node.text = ""
+        else:
+            target_run = etree.SubElement(para, qn("w:r"))
+        target_node = target_run.find(qn("w:t"))
+        if target_node is None:
+            target_node = etree.SubElement(target_run, qn("w:t"))
+        target_node.text = text
+        rpr = target_run.find(qn("w:rPr"))
+        if rpr is None:
+            rpr = etree.Element(qn("w:rPr"))
+            target_run.insert(0, rpr)
+        _update_run_rpr(rpr, font=font, size=size, bold=effective_bold, color=color, italic=italic)
+
     backup_path = _write_document(docx_path, root, infos, data, out, backup)
     return backup_path
 
