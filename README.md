@@ -1,4 +1,4 @@
-[![Tests](https://github.com/oehrasa/docx-code-insert/actions/workflows/tests.yml/badge.svg)](https://github.com/oehrasa/docx-code-insert/actions/workflows/tests.yml)
+[![Tests](https://github.com/oehrasa/insert-code/actions/workflows/tests.yml/badge.svg)](https://github.com/oehrasa/insert-code/actions/workflows/tests.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-blue)](README.md)
 [![Python](https://img.shields.io/badge/Python-3.8%2B-blue)](requirements.txt)
@@ -206,6 +206,11 @@ python -m pytest tests -q
 
 GitHub Actions runs the same suite on Windows and Linux.
 
+`scripts/validate_docx.py` checks a generated `.docx` for OOXML structure
+problems (element order, numbering references, `w:sectPr` placement,
+control characters in `w:t`): `python scripts/validate_docx.py output.docx`
+— prints nothing and exits 0 when clean.
+
 ### Windows manual checklist
 
 CI covers the engine on Windows, but verify these interactively there:
@@ -214,6 +219,16 @@ CI covers the engine on Windows, but verify these interactively there:
 - **Page preview** with LibreOffice installed (`soffice.exe` detection)
 - Consolas font rendering
 - **Save** while the document is open in Word (atomic replace)
+
+### Manual Word check
+
+- open the output in Word
+- confirm numbered lists restart for each new list
+- confirm legal numbering shows 1 / 1.1 / 1.1.1
+- confirm line breaks and tabs look right in text and in code
+- confirm there is no "unreadable content" prompt
+- run `python scripts/validate_docx.py output.docx` and expect no output and exit code 0
+- if Word complains, note which part (numbering, styles, a table, media)
 
 ## License
 

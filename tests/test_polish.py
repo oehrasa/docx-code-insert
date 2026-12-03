@@ -1,5 +1,4 @@
 """Tests for settings reset, persisted undo and extended CLI options."""
-import json
 import os
 import subprocess
 import sys
@@ -25,7 +24,8 @@ def test_cli_extended_options(tmp_path):
     assert "x = 1" in text_of(doc)
 
 
-def test_undo_history_rebuilt_from_backups(tmp_path):
+def test_undo_history_kept_in_memory_not_rebuilt_from_backups(tmp_path):
+    # Round 2 item 2: undo history is in-memory and ordered, never rebuilt from backups/.
     if not os.environ.get("DISPLAY") and os.name != "nt":
         pytest.skip("no display available")
     from tkinter import messagebox
@@ -34,14 +34,14 @@ def test_undo_history_rebuilt_from_backups(tmp_path):
     messagebox.showwarning = lambda *a, **k: None
 
     doc = make_docx(tmp_path / "undo_rebuild.docx")
-    from insert_highlighted_code import insert_code
-    insert_code(doc, "added = True\n", 0, backup=True)
-    assert "added" in text_of(doc)
-
     app = gui_app_or_skip()
-    app.doc_var.set(str(doc))
-    app.refresh()
-    assert app.history, "undo history was not rebuilt from backups"
+    app._open_document(str(doc))
+    app.select_row(0)
+    app.code_text.delete("1.0", "end")
+    app.code_text.insert("1.0", "added = True\n")
+    app.insert()
+    assert "added" in text_of(doc)
+    assert app.history, "undo history was not kept in memory"
     app.undo()
     assert "added" not in text_of(doc)
     app.destroy()
@@ -52,7 +52,6 @@ def test_reset_settings(tmp_path):
         pytest.skip("no display available")
     os.environ["XDG_CONFIG_HOME"] = str(tmp_path / "config")
     os.environ["APPDATA"] = str(tmp_path / "appdata")
-    from insert_code_gui import reset_settings
     from tkinter import messagebox
     messagebox.askyesno = lambda *a, **k: True
     app = gui_app_or_skip()

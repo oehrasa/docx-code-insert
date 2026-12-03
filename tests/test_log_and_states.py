@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from insert_code_gui import VERSION, Tooltip
-from test_engine import make_docx, text_of
+from test_engine import make_docx
 
 
 def isolated_app(tmp_path):

@@ -1,5 +1,7 @@
 """Self-contained tests for the DOCX engine. No external files are required."""
 import os
+import shutil
+import subprocess
 import zipfile
 
 import pytest
@@ -38,7 +40,8 @@ def make_docx(path):
         '<w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr>'
         '<w:r><w:t>Second heading</w:t></w:r></w:p>'
         '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Cell text</w:t></w:r></w:p>'
-        '</w:tc></w:tr></w:tbl>')
+        '</w:tc></w:tr></w:tbl>'
+        '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>')
     numbering = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<w:numbering %s>'
@@ -50,17 +53,38 @@ def make_docx(path):
         '</w:numbering>' % NS)
     styles = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-        '<w:styles %s><w:style w:type="paragraph" w:styleId="Heading4">'
+        '<w:styles %s><w:style w:type="paragraph" w:default="1" w:styleId="Normal">'
+        '<w:name w:val="Normal"/><w:qFormat/></w:style>'
+        '<w:style w:type="paragraph" w:styleId="Heading4">'
         '<w:name w:val="Heading 4"/><w:rPr><w:sz w:val="26"/></w:rPr>'
         '</w:style></w:styles>' % NS)
+    content_types = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+        '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>'
+        '<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>'
+        '</Types>')
+    root_rels = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>'
+        '</Relationships>')
+    document_rels = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
+        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>'
+        '</Relationships>')
     with zipfile.ZipFile(path, "w") as archive:
-        archive.writestr("[Content_Types].xml",
-                         '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>')
-        archive.writestr("_rels/.rels",
-                         '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>')
+        archive.writestr("[Content_Types].xml", content_types)
+        archive.writestr("_rels/.rels", root_rels)
         archive.writestr("word/document.xml", documents)
-        archive.writestr("word/numbering.xml", numbering)
+        archive.writestr("word/_rels/document.xml.rels", document_rels)
         archive.writestr("word/styles.xml", styles)
+        archive.writestr("word/numbering.xml", numbering)
     return path
 
 
@@ -135,6 +159,27 @@ def test_describe_body(tmp_path):
     doc = make_docx(tmp_path / "report.docx")
     rows = describe_body(doc)
     assert rows and rows[0][1] == "Hello world"
+
+
+@pytest.mark.render
+def test_insert_rendered_to_pdf_contains_inserted_text(tmp_path):
+    if shutil.which("soffice") is None:
+        pytest.skip("soffice is not on PATH; render test skipped")
+    doc = make_docx(tmp_path / "render.docx")
+    out = tmp_path / "render_out.docx"
+    insert_code(str(doc), "print('hello')\n", 0, out=str(out), backup=False)
+    pdf = str(tmp_path / "render_out.pdf")
+    env = dict(os.environ)
+    env["HOME"] = str(tmp_path / "home")
+    env["XDG_CONFIG_HOME"] = str(tmp_path / "xdg")
+    env["DISPLAY"] = ":0"
+    subprocess.run(["soffice", "--headless", "--convert-to", "pdf",
+                    "--outdir", str(tmp_path), str(out)],
+                   check=True, capture_output=True, timeout=180, env=env)
+    txt = str(tmp_path / "render_out.txt")
+    subprocess.run(["pdftotext", pdf, txt], check=True, capture_output=True)
+    with open(txt, encoding="utf-8") as handle:
+        assert "print('hello')" in handle.read()
 
 
 def test_gui_smoke():
