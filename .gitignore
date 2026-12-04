@@ -5,3 +5,7 @@ __pycache__
 .pytest_cache/
 .cache/
 *.tmp
+
+# Python virtual environments
+.venv/
+venv/

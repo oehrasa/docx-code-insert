@@ -61,27 +61,37 @@ and keep every change recoverable. Built for lab reports edited in LibreOffice.
 # Debian / Ubuntu: sudo apt install python3-tk
 # Fedora:          sudo dnf install python3-tkinter
 cd /path/to/insert-code
-python3 -m pip install -r requirements.txt
-./run_gui.sh
+python3 -m venv .venv
+.venv/bin/pip install --upgrade pip certifi
+.venv/bin/pip install -r requirements.txt
+./run_gui.sh          # run_gui.sh uses .venv/bin/python; no activation needed
 ```
 
 ### Windows
 
 1. Install Python 3.8+ from [python.org](https://www.python.org/downloads/)
    and tick **"Add Python to PATH"** (the installer includes Tkinter).
-2. Open Command Prompt in the cloned folder and install dependencies:
+   Make sure no other Python virtual environment is active first.
+2. Open Command Prompt in the cloned folder and install dependencies in a
+   project virtual environment:
 
    ```bat
-   python -m pip install -r requirements.txt
-   ```
-
-3. Start the GUI by double-clicking `run_gui.bat`, or run:
-
-   ```bat
-   python insert_code_gui.py
+   python -m venv .venv
+   .venv\Scripts\python -m pip install --upgrade pip certifi
+   .venv\Scripts\python -m pip install -r requirements.txt
    ```
 
    If `python` is not recognised, use `py -3` instead.
+3. Start the GUI by double-clicking `run_gui.bat`, or run:
+
+   ```bat
+   .venv\Scripts\activate
+   python insert_code_gui.py
+   ```
+
+   With `.venv` activated, `python` points at the project environment.
+   (`run_gui.bat` uses `python`; activate `.venv` first, or call
+   `.venv\Scripts\python insert_code_gui.py` directly.)
 
 The GUI opens empty. Pick a `.docx`, click the paragraph before your insertion
 point, paste or load code, then click **Insert code**. Use **Structured text…**
@@ -147,6 +157,17 @@ for headings and lists, **Save** / **Save As…** to write the result.
 - A code block cannot be edited → click a line inside it before **Edit block**.
 - Page preview fails → LibreOffice is not installed or not detected.
 - Inserted text is not highlighted → check the **Language** dropdown.
+- `ModuleNotFoundError: No module named 'PIL' / 'pygments' / 'lxml' /
+  'tkinterdnd2'` → you're running system Python, not the project `.venv`.
+  Check `which python3`, run `deactivate`, then `./run_gui.sh` (or
+  `.venv/bin/python …`); re-run `.venv/bin/pip install -r requirements.txt`.
+  Don't nest one virtual environment inside another.
+- `SSL: CERTIFICATE_VERIFY_FAILED … EE certificate key too weak` during
+  `pip install` → `.venv/bin/pip install --upgrade pip certifi`, or retry with
+  `--trusted-host pypi.org --trusted-host files.pythonhosted.org`.
+- `_tkinter.TclError` / Tk missing → install Tk separately (`sudo apt install
+  python3-tk` on Debian/Ubuntu; `python3-tkinter` on Fedora; the Python
+  installer on Windows).
 
 ## Headings and lists
 
@@ -163,6 +184,11 @@ uncheck **Match heading style** to set them manually.
 
 ## Command line
 
+Activate `.venv` first (`.venv/bin/activate` on Linux/macOS, `.venv\Scripts\activate`
+on Windows); otherwise call `.venv/bin/python` (`.venv\Scripts\python`) instead of
+`python3`/`python` below. On Windows use `python` or `py -3` instead of `python3`
+once activated. Structured-text editing, heading repair and page preview are GUI-only.
+
 ```bash
 python3 insert_highlighted_code.py --list report.docx
 python3 insert_highlighted_code.py report.docx snippet.py --after-index 12
@@ -170,9 +196,6 @@ python3 insert_highlighted_code.py report.docx snippet.py --after-index 12 --no-
 python3 insert_highlighted_code.py report.docx snippet.py --after-index 12 \
   --theme Dark --font "Courier New" --size 12 --background ABCDEF --language python
 ```
-
-On Windows use `python` or `py -3` instead of `python3`. Structured-text
-editing, heading repair and page preview are GUI-only.
 
 ## Safety and settings
 
