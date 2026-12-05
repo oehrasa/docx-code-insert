@@ -7,6 +7,7 @@
 
 A small cross-platform GUI and CLI that edits **existing** `.docx` files in place.
 Paste syntax-highlighted Python (or other languages), fix A/B/C heading lists,
+detect code already in a document, import code from a PDF,
 and keep every change recoverable. Built for lab reports edited in LibreOffice.
 
 ```
@@ -44,6 +45,12 @@ and keep every change recoverable. Built for lab reports edited in LibreOffice.
 - Timestamped backups are kept; Undo, Redo and Restore are always available
 - Style presets can be exported/imported as JSON
 - CLI shares the same engine, including safe writes and backups
+- Detects code blocks written by someone else in the preview (document-relative scoring,
+  certain vs likely; **Mark selection as code** / **Not code** override for this session),
+  with pasted running headers and page furniture filtered out as noise
+- **Normalize this block…** repairs lost indentation in a detected Python block
+  (other languages are never re-indented) and asks before removing noise paragraphs
+- Import code from a PDF via **From PDF…** (read-only; PDFs are never written)
 
 <img width="600" src="docs/structured-dialog.png" alt="Structured text dialog" align="center">
 
@@ -125,6 +132,9 @@ for headings and lists, **Save** / **Save As…** to write the result.
   language, size, background and backup mode as JSON.
 - **Table cells:** **Table cell** lists every paragraph inside tables; insert
   code after it or replace its text.
+- **Foreign code:** right-click a paragraph in the preview to **Mark selection as code**
+  or **Not code**, or **Normalize this block…** to repair its indentation. **From PDF…**
+  (in the code-box menu) imports a code block from a PDF into the code box.
 - **Page preview:** needs LibreOffice installed. The button renders the current
   document to PDF with a private profile and shows the pages; nothing is rendered
   until you click it.
@@ -163,8 +173,10 @@ for headings and lists, **Save** / **Save As…** to write the result.
   `.venv/bin/python …`); re-run `.venv/bin/pip install -r requirements.txt`.
   Don't nest one virtual environment inside another.
 - `SSL: CERTIFICATE_VERIFY_FAILED … EE certificate key too weak` during
-  `pip install` → `.venv/bin/pip install --upgrade pip certifi`, or retry with
-  `--trusted-host pypi.org --trusted-host files.pythonhosted.org`.
+  `pip install` → `.venv/bin/pip install --upgrade pip certifi`, or repair your
+  trust store / use an approved CA bundle with `--cert`.
+- **From PDF…** is disabled / finds nothing → PyMuPDF is not installed
+  (`pip install PyMuPDF`), or the PDF is scanned (no extractable text).
 - `_tkinter.TclError` / Tk missing → install Tk separately (`sudo apt install
   python3-tk` on Debian/Ubuntu; `python3-tkinter` on Fedora; the Python
   installer on Windows).
@@ -214,7 +226,7 @@ Self-contained tests live in `tests/` and generate their own DOCX fixtures:
 
 ```bash
 python -m pip install -r requirements.txt
-python -m pip install pytest
+python -m pip install -r requirements-dev.txt   # pytest, python-docx (test-only)
 python -m pytest tests -q
 ```
 
