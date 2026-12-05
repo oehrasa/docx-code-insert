@@ -47,9 +47,10 @@ and keep every change recoverable. Built for lab reports edited in LibreOffice.
 # Fedora:          sudo dnf install python3-tkinter
 cd /path/to/insert-code
 python3 -m venv .venv
-.venv/bin/pip install --upgrade pip certifi
-.venv/bin/pip install -r requirements.txt
-./run_gui.sh          # run_gui.sh uses .venv/bin/python; no activation needed
+source .venv/bin/activate
+pip install --upgrade pip certifi
+pip install -r requirements.txt
+./run_gui.sh
 ```
 
 ### Windows
@@ -62,21 +63,24 @@ python3 -m venv .venv
 
    ```bat
    python -m venv .venv
-   .venv\Scripts\python -m pip install --upgrade pip certifi
-   .venv\Scripts\python -m pip install -r requirements.txt
+   .venv\Scripts\activate.bat
+   python -m pip install --upgrade pip certifi
+   python -m pip install -r requirements.txt
    ```
 
-   If `python` is not recognised, use `py -3` instead.
+   If `python` is not recognised, use `py -3` instead of `python` above.
+   In PowerShell, run `.venv\Scripts\Activate.ps1` instead of `activate.bat`.
 3. Start the GUI by double-clicking `run_gui.bat`, or run:
 
    ```bat
-   .venv\Scripts\activate
    python insert_code_gui.py
    ```
 
-   With `.venv` activated, `python` points at the project environment.
-   (`run_gui.bat` uses `python`; activate `.venv` first, or call
-   `.venv\Scripts\python insert_code_gui.py` directly.)
+You never need to type the venv's folder yourself: `Scripts\` (Windows) /
+`bin\` (Linux/macOS) is simply where `python -m venv` puts the venv's
+executables, and activating the venv makes plain `python`/`pip` point at them.
+Only if activation fails should you call them by full path, e.g.
+`.venv\Scripts\python …` (Windows) or `.venv/bin/python …` (Linux/macOS).
 
 The GUI opens empty. Pick a `.docx`, click the paragraph before your insertion
 point, paste or load code, then click **Insert code**. Use **Structured text…**
