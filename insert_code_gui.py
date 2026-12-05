@@ -94,7 +94,7 @@ def default_font():
     return "DejaVu Sans Mono"
 
 
-VERSION = "1.12.0"
+VERSION = "1.14.0"
 LAYOUT_VERSION = 3
 LARGE_DOC_LIMIT = 1500
 HIGHLIGHT_MARGIN = 200

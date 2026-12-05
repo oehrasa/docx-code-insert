@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.14.0
+
+- Review fixes: legal-numbering recognition follows OOXML booleans (bare `<w:isLgl/>`, levels 1-8); footnote marks, superscripts and PAGE/NUMPAGES fields no longer leak into detected text; `normalize_block(apply_noise_removal=True)` really removes the confirmed lines; a font *name* alone no longer makes PDF text fixed-pitch; `clear_manual_marks()` ends element-based marks when the document changes.
+
+- **PDF source view**: "PDF source…" (or drop a PDF) shows the whole PDF in the preview, prose and headings as paragraphs and every code block clickable; double-click or right-click loads a block into the code box, "Save all PDF blocks as files…" exports them, "Back to document" returns. The PDF is never changed and Insert/Replace are blocked while it is shown.
+- PDF extraction now also finds code set in a **proportional font** (Google Docs exports): content shape, indentation spaces, font family/size against the body text; fixed-pitch detection no longer fires on short words in tables.
+- `numPr` is now inserted in schema order inside `w:pPr` (it was appended last, which Word may reject).
+
+- Import code from PDF (button, drop, right-click): whole blocks across page breaks, running headers and footnotes dropped, two-column pages, line-number gutters removed, language guessed. PDFs are only read.
+- The preview now uses the document-relative code detector, so listings written by other tools show as code; SQL, HTML, shell prompts/commands and YAML-style lines are recognised, not only Python/C-like code.
+- Mark as code / Not code now survive a refresh; Normalize and Replace work on any detected block, asking before removing pasted page-header noise.
+- Code typed into one paragraph with Shift+Enter keeps its lines when loaded for editing.
+- New: "Load table text into code box" for listings kept in a one-cell Word table (read-only).
+
 ## 1.13.0
 
 - Moved Insert placement, Fold code and Hide into the Find row, giving the preview more height.

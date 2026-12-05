@@ -55,10 +55,48 @@ def repair_python_indent(lines):
         pass
     candidate = _reindent_python(original)
     try:
-        ast.parse("\n".join(candidate))
-        return candidate, []
+        parsed = ast.parse("\n".join(candidate))
     except SyntaxError:
         return original, [REPAIR_WARNING]
+    if _swallows_module_scope(original, parsed):
+        # flattened input cannot tell whether a line is inside or outside a suite
+        return original, [REPAIR_WARNING]
+    return candidate, []
+
+
+TERMINATORS = ("return", "pass", "raise", "break", "continue")
+
+
+def _swallows_module_scope(original, parsed):
+    """True when a flattened line that likely runs at module scope ends up nested.
+
+    Ambiguous only when: a suite opener (def/class) is followed (still before the next
+    def/class/@) by a line that references the opener's name, *after* the suite already
+    hit a terminator (return/pass/raise/break/continue). Example:
+    `def f(): / return 1 / print(f())`. A recursive call is not flagged.
+    """
+    import re as _re
+    lines = [l.rstrip() for l in original]
+    for i, line in enumerate(lines):
+        m = _re.match(r"\s*(def|class)\s+(\w+)", line)
+        if not m:
+            continue
+        name = m.group(2)
+        terminated = False
+        for nxt in lines[i + 1:]:
+            st = nxt.strip()
+            if not st:
+                continue
+            if m.group(1) == "class":
+                if st.startswith("class "):
+                    break
+            elif _re.match(r"(@|def |class )", st):
+                break
+            if terminated and _re.search(r"\b%s\b" % _re.escape(name), st):
+                return True
+            if st.split()[0].rstrip(":") in TERMINATORS:
+                terminated = True
+    return False
 
 
 def _reindent_python(lines):
