@@ -221,6 +221,12 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("Insert Highlighted Code into DOCX")
+        try:
+            self._icon_image = tk.PhotoImage(
+                file=os.path.join(os.path.dirname(os.path.abspath(__file__)), "icon.png"))
+            self.iconphoto(True, self._icon_image)
+        except Exception:
+            self._icon_image = None  # logo is decorative; never block startup
         self.geometry("1120x680")
         self.minsize(900, 560)
 
