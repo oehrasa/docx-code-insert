@@ -1164,7 +1164,7 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         repaired, warnings, _ = code_repair.normalize_block(text, language=language)
         self.code_text.delete("1.0", "end")
         self.code_text.insert("1.0", repaired)
-        self._schedule_syntax_check()
+        self._schedule_editor_refresh()
         msg = "Normalized block." + ((" Warnings: " + "; ".join(warnings)) if warnings else "")
         if self._normalize_noise:
             msg += " %d possible noise line(s) found; Replace will ask before removing them." % len(self._normalize_noise)
@@ -1664,7 +1664,7 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         self._gutter_line_count = None
         self.code_block_target = None
         self._update_code_block_state()
-        self._schedule_syntax_check()
+        self._schedule_editor_refresh()   # clearing text must also clear/rebuild highlighting
         self._update_action_states()
 
     def _editor_token_tag(self, ttype):
@@ -2756,7 +2756,7 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         self.code_source.set("Source: code block #%d" % start)
         self.code_block_target = (start, count)
         self._update_code_block_state()
-        self._schedule_syntax_check()
+        self._schedule_editor_refresh()   # programmatic load: syntax + left-pane highlighting
         self.status.set("Editing code block #%d — Insert will replace it." % start)
 
     def match_previous_heading(self):
