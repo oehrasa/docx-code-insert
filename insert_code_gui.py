@@ -217,6 +217,21 @@ class Tooltip:
             self.window = None
 
 
+def _remove_noise_occurrences(lines, noise):
+    """Remove exactly the marked occurrences: `noise` is [(stripped text, nth occurrence)].
+    Equal lines elsewhere in the block are kept."""
+    wanted = set(noise)
+    seen = {}
+    out = []
+    for line in lines:
+        key = line.strip()
+        seen[key] = seen.get(key, 0) + 1
+        if (key, seen[key]) in wanted:
+            continue
+        out.append(line)
+    return out
+
+
 class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
     def __init__(self):
         super().__init__()
@@ -978,6 +993,7 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         self.code_text.insert("1.0", text)
         self.code_block_target = None
         self._normalize_noise = []
+        self._normalize_noise_occurrences = []
         try:
             self._update_code_block_state()
         except Exception:
@@ -1078,6 +1094,7 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
             item["page_start"] + 1, item["page_end"] + 1, item["language"], item["first_line"][:60]))
         self.code_block_target = None
         self._normalize_noise = []
+        self._normalize_noise_occurrences = []
         try:
             self._update_code_block_state()
         except Exception:
@@ -1123,6 +1140,17 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         self.status.set("Saved %d block(s) to %s" % (len(blocks), folder))
         return len(blocks)
 
+    def _block_is_certain(self, idx):
+        """True when every paragraph of the detected block scored 1.0 (explicit code style),
+        False for a likely block matched by content score only."""
+        det = getattr(self, "_detection", None) or {}
+        scores = det.get("scores") or {}
+        found = self._detected_range(idx) or self._block_at(idx)
+        if not found:
+            return True
+        start, count = found[0], found[1]
+        return all(scores.get(i, 1.0) >= 1.0 for i in range(start, start + count))
+
     def _detected_range(self, idx):
         """(start, count, noise_positions) of the detected block containing body index idx."""
         if idx is None:
@@ -1143,6 +1171,13 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
                 return None
         found = None if self.pdf_view else self._detected_range(self.selected)
         self._normalize_noise = []
+        self._normalize_noise_occurrences = []
+        if found and not self._block_is_certain(self.selected):
+            if not messagebox.askyesno(
+                    "Likely code block",
+                    "This block was matched by content score, not by an explicit code "
+                    "style. Normalize it anyway?"):
+                return None
         if found:
             start, count, noise = found
             source = self._current_document_path()
@@ -1160,7 +1195,19 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
             except Exception as exc:
                 messagebox.showerror("Normalize", str(exc))
                 return None
+            block_lines = text.split("\n")
             self._normalize_noise = [ln.strip() for ln in noise_texts if ln.strip()]
+            # exact occurrences (text, nth) so Replace removes the noise lines, not equal code lines
+            occurrences = []
+            for i in noise:
+                off = i - start
+                if not (0 <= off < len(block_lines)):
+                    continue
+                key = block_lines[off].strip()
+                if key:
+                    nth = sum(1 for t in block_lines[:off + 1] if t.strip() == key)
+                    occurrences.append((key, nth))
+            self._normalize_noise_occurrences = occurrences
             self.code_block_target = (start, count)
             self.code_source.set("Source: code block #%d" % start)
             self._update_code_block_state()
@@ -1185,27 +1232,21 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         if not self.code_block_target:
             messagebox.showinfo("Replace", "Use \"Normalize this block…\" on a block in the preview first.")
             return False
-        noise = set(getattr(self, "_normalize_noise", []) or [])
+        noise = list(getattr(self, "_normalize_noise_occurrences", []) or [])
         if noise:
             lines = self.code_text.get("1.0", "end-1c").split("\n")
-            hits = [ln for ln in lines if ln.strip() in noise]
+            keys = {k for k, _ in noise}
+            hits = [ln for ln in lines if ln.strip() in keys]
             if hits:
                 if not messagebox.askyesno(
                         "Remove noise", "Remove %d line(s) that look like pasted page noise?\n\n%s"
                         % (len(hits), "\n".join(h.strip()[:70] for h in hits[:5]))):
                     return False                    # declining cancels the replace
-                # remove ONLY the occurrences shown in confirmation; keep equal lines elsewhere
-                remaining = sorted(noise)
-                out = []
-                for ln in lines:
-                    key = ln.strip()
-                    if key in remaining:
-                        remaining.remove(key)
-                        continue
-                    out.append(ln)
+                out = _remove_noise_occurrences(lines, noise)
                 self.code_text.delete("1.0", "end")
                 self.code_text.insert("1.0", "\n".join(out))
         self._normalize_noise = []
+        self._normalize_noise_occurrences = []
         self._manual_code_idx.clear()
         self._manual_not_code_idx.clear()
         self.insert()
@@ -2927,9 +2968,13 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
                 "h_" + key, foreground=seen_lists[key],
                 font=("TkDefaultFont", 9, "bold"))
 
+        scores = (getattr(self, "_detection", None) or {}).get("scores") or {}
+        likely_flags = {i for i in self.code_flags if scores.get(i, 1.0) < 1.0}
+
         def add_prefix(idx):
             self.display_rows.append(idx)
-            self.preview.insert("end", "%4d  " % idx, "gutter")
+            mark = " ?" if idx in likely_flags else "  "
+            self.preview.insert("end", "%4d%s" % (idx, mark), "gutter")
 
         code_tokens = {}
         if self.preview_highlight_var.get() and self.code_flags:
@@ -2960,7 +3005,8 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
                     add_prefix(idx)
                     self.folded_rows[len(self.display_rows)] = idx
                     self.preview.insert(
-                        "end", "[CODE BLOCK · %d lines] (click to expand)\n" % (j - i), "code")
+                        "end", "[%sCODE BLOCK · %d lines] (click to expand)\n"
+                        % ("? " if idx in likely_flags else "", j - i), "code")
                     i = j
                     continue
             if self.skip_var.get() and not image and not text.strip():

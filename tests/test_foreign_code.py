@@ -219,3 +219,15 @@ def test_the_four_space_and_lost_indentation_styles_are_detected_alike():
     for indent in ("one", "four", "none"):
         data, truth = _report(indent=indent)
         assert truth <= detect_code_blocks(data), indent
+
+
+def test_manual_mark_learns_signature_for_remaining_paragraphs():
+    """8.4: marking a paragraph as code teaches this document's size/colour set."""
+    lines = ["def a():", "    return 1", "def b():", "    return 2"]
+    ppr = '<w:pPr><w:rPr><w:sz w:val="18"/></w:rPr></w:pPr>'
+    rpr = '<w:rPr><w:sz w:val="18"/><w:color w:val="123456"/></w:rPr>'
+    d = corpus.doc("".join(corpus.p(x, ppr=ppr, run_rpr=rpr) for x in lines))
+    base = detect_code_block_ranges(d)[3]
+    marked = detect_code_block_ranges(d, manual_code=(0,))[3]
+    assert marked.get(1, 0) > base.get(1, 0), (base, marked)
+    assert marked.get(3, 0) > base.get(3, 0), (base, marked)

@@ -908,6 +908,11 @@ def _code_score(p, context):
         score += w["color"] * 0.3
     if len(context.neighbor_props.get(id(p), {}).get("colors", set())) >= 3 and own:
         score += w["color"] * 0.3
+    # learned from manual marks: same size and colour set as a paragraph the user called code
+    if context.learned_size is not None and sz == context.learned_size:
+        score += w["consistency"] * 0.5
+    if context.learned_colors and own & context.learned_colors:
+        score += w["consistency"] * 0.5
     # style name hints
     style_name = ""
     if pstyle_val:
@@ -994,6 +999,16 @@ def detect_code_block_ranges(data, context=None, manual_code=(), manual_not_code
     # index-based marks (body child positions) survive re-parsing, unlike element marks
     ctx.manual_code = set(ctx.manual_code) | {children[i] for i in manual_code if 0 <= i < len(children)}
     ctx.manual_not_code = set(ctx.manual_not_code) | {children[i] for i in manual_not_code if 0 <= i < len(children)}
+    # 8.4: a manual mark teaches this document's own signature (size, colour set)
+    marked = [children[i] for i in manual_code if 0 <= i < len(children) and children[i].tag == qn("w:p")]
+    if marked:
+        sizes = [s for s in (_para_size(p) for p in marked) if s]
+        colors = set()
+        for p in marked:
+            colors |= set(_para_colors(p))
+        if sizes:
+            ctx.learned_size = max(set(sizes), key=sizes.count)
+        ctx.learned_colors = colors
     paras = [(i, ch) for i, ch in enumerate(children) if ch.tag == qn("w:p")]
     # neighbour consistency: collect per-paragraph props
     for k, (i, p) in enumerate(paras):
