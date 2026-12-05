@@ -23,44 +23,22 @@ and keep every change recoverable. Built for lab reports edited in LibreOffice.
 
 *Main window.*
 
-## Features
+## Contents
 
-- Paste code into an editor with line numbers, live syntax colours and optional inline ghost suggestions
-- 16 programming languages; IDLE-like colours for Python
-- Auto-indent and bracket/quote pairing, all toggleable in **Editor settings…**
-- Syntax-highlighted, editable code blocks; click a block in the preview to edit it
-- Code blocks in the document preview are highlighted too; folding keeps your scroll position
-- Insert before or after the clicked paragraph
-- Fold code blocks in the preview; click a folded block to expand
-- Plain-text document preview with search, paragraph numbers and click-to-select
-- Headings shown with their numbering ID and colour: same colour = same list
-- Fix headings, match previous heading, or copy one paragraph's style to many
-- Structured-text dialog: mix headings, A/B/C lists and bullets in one insertion
-- Find/replace text across the document, including phrases split across coloured runs
-- Table-cell paragraphs can be edited or receive code via **Table cell…**
-- Ctrl+S save, Ctrl+Shift+S save as, Ctrl+R refresh, Ctrl+F find
-- Undo/Redo, Open result, Help/About and tooltips across the main and dialog controls
-- Session log with Clear/Copy, plus preview font zoom
-- Opt-in page preview rendered through headless LibreOffice
-- Timestamped backups are kept; Undo, Redo and Restore are always available
-- Style presets can be exported/imported as JSON
-- CLI shares the same engine, including safe writes and backups
-- Detects code blocks written by someone else in the preview (document-relative scoring,
-  certain vs likely; **Mark selection as code** / **Not code** override for this session),
-  with pasted running headers and page furniture filtered out as noise
-- **Normalize this block…** repairs lost indentation in a detected Python block
-  (other languages are never re-indented) and asks before removing noise paragraphs
-- Import code from a PDF via **From PDF…** (read-only; PDFs are never written)
+- [Install and run](#install-and-run)
+- [Features](#features)
+- [Typical lab-report workflow](#typical-lab-report-workflow)
+- [Usage notes](#usage-notes)
+- [Headings and lists](#headings-and-lists)
+- [Command line](#command-line)
+- [Safety and settings](#safety-and-settings)
+- [Troubleshooting](#troubleshooting)
+- [Development](#development)
+  - [Windows manual checklist](#windows-manual-checklist)
+  - [Manual Word check](#manual-word-check)
+- [License](#license)
 
-<img width="600" src="docs/structured-dialog.png" alt="Structured text dialog" align="center">
-
-*Structured text dialog.*
-
-<img width="750" src="docs/folded-code.png" alt="Folded code block" align="center">
-
-*Folded code blocks preview.*
-
-## Quick start
+## Install and run
 
 ### Linux / macOS
 
@@ -104,6 +82,62 @@ The GUI opens empty. Pick a `.docx`, click the paragraph before your insertion
 point, paste or load code, then click **Insert code**. Use **Structured text…**
 for headings and lists, **Save** / **Save As…** to write the result.
 
+## Features
+
+- Paste code into an editor with line numbers, live syntax colours and optional inline ghost suggestions
+- 16 programming languages; IDLE-like colours for Python
+- Auto-indent and bracket/quote pairing, all toggleable in **Editor settings…**
+- Syntax-highlighted, editable code blocks; click a block in the preview to edit it
+- Code blocks in the document preview are highlighted too; folding keeps your scroll position
+- Insert before or after the clicked paragraph
+- Fold code blocks in the preview; click a folded block to expand
+- Plain-text document preview with search, paragraph numbers and click-to-select
+- Headings shown with their numbering ID and colour: same colour = same list
+- Fix headings, match previous heading, or copy one paragraph's style to many
+- Structured-text dialog: mix headings, A/B/C lists and bullets in one insertion
+- Find/replace text across the document, including phrases split across coloured runs
+- Table-cell paragraphs can be edited or receive code via **Table cell…**
+- Ctrl+S save, Ctrl+Shift+S save as, Ctrl+R refresh, Ctrl+F find
+- Undo/Redo, Open result, Help/About and tooltips across the main and dialog controls
+- Session log with Clear/Copy, plus preview font zoom
+- Opt-in page preview rendered through headless LibreOffice
+- Timestamped backups are kept; Undo, Redo and Restore are always available
+- Style presets can be exported/imported as JSON
+- CLI shares the same engine, including safe writes and backups
+- Detects code blocks written by someone else in the preview (document-relative scoring,
+  certain vs likely; **Mark selection as code** / **Not code** override for this session),
+  with pasted running headers and page furniture filtered out as noise
+- **Normalize this block…** repairs lost indentation in a detected Python block
+  (other languages are never re-indented) and asks before removing noise paragraphs
+- Import code from a PDF via **From PDF…** (read-only; PDFs are never written)
+
+<img width="600" src="docs/structured-dialog.png" alt="Structured text dialog" align="center">
+
+*Structured text dialog.*
+
+<img width="750" src="docs/folded-code.png" alt="Folded code block" align="center">
+
+*Folded code blocks preview.*
+
+## Typical lab-report workflow
+
+1. Load the report with **Browse…** or drag the `.docx` onto the window. The
+   preview lists every paragraph with an index.
+2. Click the paragraph next to the new content and choose `after` or `before`
+   in the **Insert** dropdown.
+3. Paste your code, or load a file, pick the language, then click **Insert code**.
+   The new block is highlighted and folded if **Fold code blocks** is enabled.
+4. To change it later, click a line inside the block → **Edit block** → edit
+   the text → **Insert code**. That replaces the block instead of adding another.
+5. For a heading followed by a numbered list, open **Structured text…**. Each row
+   is one paragraph. For example: a `Heading4` row with `None`, then a `Normal`
+   row with `A) B) C)`, then another with `Continue previous`. A/B/C is only an
+   example — decimal, lower-letter, Roman and bullet formats are also available.
+   Click **Apply**, then save from the main window.
+6. If a heading sequence looks wrong, see **Headings and lists** below. Use
+   **More… → Refresh** after editing the file in LibreOffice, and **Undo** / **Redo**
+   / **Restore .bak** if a change goes wrong. **Open result** launches the file.
+
 ## Usage notes
 
 - **Drag & drop:** drop a `.docx` anywhere on the window, or a code file into the
@@ -141,45 +175,6 @@ for headings and lists, **Save** / **Save As…** to write the result.
 - **Remembered view:** the fold/hide-blank checkboxes, window size and pane split
   are restored on the next launch. **Reset settings** clears them all.
 - **Undo after restart:** the Undo list is rebuilt from `backups/` on launch.
-
-## Typical lab-report workflow
-
-1. Load the report with **Browse…** or drag the `.docx` onto the window. The
-   preview lists every paragraph with an index.
-2. Click the paragraph next to the new content and choose `after` or `before`
-   in the **Insert** dropdown.
-3. Paste your code, or load a file, pick the language, then click **Insert code**.
-   The new block is highlighted and folded if **Fold code blocks** is enabled.
-4. To change it later, click a line inside the block → **Edit block** → edit
-   the text → **Insert code**. That replaces the block instead of adding another.
-5. For a heading followed by a numbered list, open **Structured text…**. Each row
-   is one paragraph. For example: a `Heading4` row with `None`, then a `Normal`
-   row with `A) B) C)`, then another with `Continue previous`. A/B/C is only an
-   example — decimal, lower-letter, Roman and bullet formats are also available.
-   Click **Apply**, then save from the main window.
-6. If a heading sequence looks wrong, see **Headings and lists** below. Use
-   **More… → Refresh** after editing the file in LibreOffice, and **Undo** / **Redo**
-   / **Restore .bak** if a change goes wrong. **Open result** launches the file.
-
-### Troubleshooting
-
-- A list shows `B, B, C` → headings use different numbering IDs → **Fix heads**.
-- A code block cannot be edited → click a line inside it before **Edit block**.
-- Page preview fails → LibreOffice is not installed or not detected.
-- Inserted text is not highlighted → check the **Language** dropdown.
-- `ModuleNotFoundError: No module named 'PIL' / 'pygments' / 'lxml' /
-  'tkinterdnd2'` → you're running system Python, not the project `.venv`.
-  Check `which python3`, run `deactivate`, then `./run_gui.sh` (or
-  `.venv/bin/python …`); re-run `.venv/bin/pip install -r requirements.txt`.
-  Don't nest one virtual environment inside another.
-- `SSL: CERTIFICATE_VERIFY_FAILED … EE certificate key too weak` during
-  `pip install` → `.venv/bin/pip install --upgrade pip certifi`, or repair your
-  trust store / use an approved CA bundle with `--cert`.
-- **From PDF…** is disabled / finds nothing → PyMuPDF is not installed
-  (`pip install PyMuPDF`), or the PDF is scanned (no extractable text).
-- `_tkinter.TclError` / Tk missing → install Tk separately (`sudo apt install
-  python3-tk` on Debian/Ubuntu; `python3-tkinter` on Fedora; the Python
-  installer on Windows).
 
 ## Headings and lists
 
@@ -219,6 +214,26 @@ snapshot and **Backups…** restores any saved snapshot.
 Preferences live in a per-user JSON file (`~/.config/insert-code/settings.json`
 on Linux, `%APPDATA%\insert-code\settings.json` on Windows). Document paths and
 save paths are never stored.
+
+## Troubleshooting
+
+- A list shows `B, B, C` → headings use different numbering IDs → **Fix heads**.
+- A code block cannot be edited → click a line inside it before **Edit block**.
+- Page preview fails → LibreOffice is not installed or not detected.
+- Inserted text is not highlighted → check the **Language** dropdown.
+- `ModuleNotFoundError: No module named 'PIL' / 'pygments' / 'lxml' /
+  'tkinterdnd2'` → you're running system Python, not the project `.venv`.
+  Check `which python3`, run `deactivate`, then `./run_gui.sh` (or
+  `.venv/bin/python …`); re-run `.venv/bin/pip install -r requirements.txt`.
+  Don't nest one virtual environment inside another.
+- `SSL: CERTIFICATE_VERIFY_FAILED … EE certificate key too weak` during
+  `pip install` → `.venv/bin/pip install --upgrade pip certifi`, or repair your
+  trust store / use an approved CA bundle with `--cert`.
+- **From PDF…** is disabled / finds nothing → PyMuPDF is not installed
+  (`pip install PyMuPDF`), or the PDF is scanned (no extractable text).
+- `_tkinter.TclError` / Tk missing → install Tk separately (`sudo apt install
+  python3-tk` on Debian/Ubuntu; `python3-tkinter` on Fedora; the Python
+  installer on Windows).
 
 ## Development
 
