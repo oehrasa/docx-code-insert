@@ -64,3 +64,20 @@ def test_gutter_not_rewritten_when_line_count_unchanged(tmp_path):
     app._update_gutter()
     assert calls == []
     app.destroy()
+
+
+def test_para_text_computed_once_per_paragraph_and_output_identical(tmp_path, monkeypatch):
+    """Per-call memoization: one _para_text_compute per paragraph per read_document; output identical."""
+    import insert_highlighted_code as engine
+    from test_engine import make_docx
+    doc = make_docx(tmp_path / "memo.docx")
+    baseline_rows, baseline_info, baseline_flags = engine.read_document(str(doc))
+    calls = {"compute": 0}
+    orig_compute = engine._para_text_compute
+    def counting(p):
+        calls["compute"] += 1
+        return orig_compute(p)
+    monkeypatch.setattr(engine, "_para_text_compute", counting)
+    rows, info, flags = engine.read_document(str(doc))
+    assert (rows, info, flags) == (baseline_rows, baseline_info, baseline_flags)
+    assert calls["compute"] <= len(rows), calls

@@ -208,8 +208,27 @@ def tokenize_lines(code, language="python"):
     return lines
 
 
+
 def paragraph_text(p):
+    """Plain text of the w:t runs (used for matching; tabs and breaks are not part of it)."""
     return "".join(t.text or "" for t in p.iter(qn("w:t")))
+
+
+def paragraph_lines_text(p, skip=None):
+    """Like paragraph_text but line breaks (Shift+Enter) become newlines and tabs stay tabs, so code
+    typed into one paragraph with soft breaks keeps its lines."""
+    out = []
+    for el in p.iter(qn("w:t"), qn("w:br"), qn("w:tab")):
+        if skip and el in skip:
+            continue
+        if el.tag == qn("w:t"):
+            out.append(el.text or "")
+        elif el.tag == qn("w:tab"):
+            if el.getparent() is not None and el.getparent().tag == qn("w:r"):
+                out.append("\t")
+        elif el.get(qn("w:type")) in (None, "textWrapping"):
+            out.append("\n")
+    return "".join(out)
 
 
 def load(path):
@@ -342,7 +361,7 @@ def copy_paragraph_format(docx_path, source_index, target_indexes,
         if style is not None:
             ppr.insert(0, copy.deepcopy(style))
         if numpr is not None:
-            ppr.append(copy.deepcopy(numpr))
+            _insert_in_ppr_order(ppr, copy.deepcopy(numpr))
         if rpr is not None:
             for run in p.findall(qn("w:r")):
                 old = run.find(qn("w:rPr"))
@@ -453,9 +472,10 @@ def save_current(path):
     save(path, infos, data)
 
 
-def read_style_fonts(data):
+def read_style_fonts(data, root=None):
     """Map styleId -> (font name, size in half-points) from styles.xml."""
-    root = etree.fromstring(data[STYLES_PART])
+    if root is None:
+        root = etree.fromstring(data[STYLES_PART])
     result = {}
     for style in root.iter(qn("w:style")):
         sid = style.get(qn("w:styleId"))
@@ -474,47 +494,638 @@ def read_style_fonts(data):
     return result
 
 
-CODE_FONTS = {"Consolas", "Courier New", "DejaVu Sans Mono",
-              "Liberation Mono", "Menlo", "Monospace", "Courier"}
+CODE_FONTS = {
+    "Consolas", "Courier New", "DejaVu Sans Mono", "Liberation Mono", "Menlo",
+    "Monaco", "Monospace", "Courier", "Source Code", "SourceCode Pro",
+    "Fira Code", "Fira Mono", "JetBrains Mono", "Cascadia Code", "Cascadia Mono",
+    "Lucida Console", "Lucida Sans Typewriter", "Andale Mono", "PT Mono",
+}
+
+# 8.4: single scoring config. Content has the largest weight; no single weak
+# signal passes alone. Values chosen from tests/corpus.py (see corpus report).
+DETECTION_WEIGHTS = {
+    "content": 0.55,
+    "monospace": 0.18,
+    "size_smaller": 0.12,
+    "color": 0.12,
+    "style": 0.10,
+    "shading": 0.10,
+    "border": 0.06,
+    "one_cell_table": 0.10,
+    "tight_spacing": 0.05,
+    "consistency": 0.07,
+    "leading_whitespace": 0.05,
+    "neighbour_code": 0.25,      # same look as an adjacent strong code paragraph (pass, }, output lines)
+}
+DETECTION_THRESHOLD = 0.35
+STRONG_CODE = 0.5
+CODE_STYLE_HINTS = ("code", "source", "preformatted", "listing", "verbatim")
 
 
-def _is_code_paragraph(p):
-    """A code block is marked with the CodeBlock paragraph style, or (for
-    pre-existing documents) a shaded paragraph using a monospace font."""
+def _para_text(p, cache=None):
+    """Text the detector reads (noise-stripped). `cache`, when given, is a per-call
+    {id: (element, text)} memo scoped to ONE detect pass; nothing crosses documents."""
+    if cache is not None:
+        entry = cache.get(id(p))
+        if entry is not None and entry[0] is p:
+            return entry[1]
+    result = _para_text_compute(p)
+    if cache is not None:
+        cache[id(p)] = (p, result)
+    return result
+
+
+def _para_text_compute(p):
+    """Text the detector reads: like paragraph_lines_text but without footnote marks, superscripts and
+    page-number fields, so a "2" or a page number can neither make nor hide a code line."""
+    if _has_noise_ref(p):
+        return paragraph_lines_text(p, skip=_noise_elements(p))
+    return paragraph_lines_text(p)
+
+
+def _para_size(p):
+    sizes = []
+    for rpr in p.iter(qn("w:rPr")):
+        sz = rpr.find(qn("w:sz"))
+        if sz is not None and sz.get(qn("w:val")):
+            try:
+                sizes.append(int(sz.get(qn("w:val"))))
+            except ValueError:
+                pass
+    return max(sizes) if sizes else None
+
+
+def _para_color(p):
+    for rpr in p.iter(qn("w:rPr")):
+        col = rpr.find(qn("w:color"))
+        if col is not None and col.get(qn("w:val")):
+            v = col.get(qn("w:val"))
+            if v.lower() not in ("auto",):
+                return v.upper()
+    return None
+
+
+def _para_colors(p):
+    colors = set()
+    for rpr in p.iter(qn("w:rPr")):
+        col = rpr.find(qn("w:color"))
+        if col is not None and col.get(qn("w:val")) and col.get(qn("w:val")).lower() != "auto":
+            colors.add(col.get(qn("w:val")).upper())
+    return colors
+
+
+def _monospace(p, context):
+    fonts = set()
+    for rpr in p.iter(qn("w:rPr")):
+        rf = rpr.find(qn("w:rFonts"))
+        if rf is not None:
+            for attr in ("ascii", "hAnsi", "cs"):
+                v = rf.get(qn("w:" + attr))
+                if v:
+                    fonts.add(v)
+    ppr = p.find(qn("w:pPr"))
+    if ppr is not None:
+        rpr = ppr.find(qn("w:rPr"))
+        if rpr is not None:
+            rf = rpr.find(qn("w:rFonts"))
+            if rf is not None:
+                for attr in ("ascii", "hAnsi", "cs"):
+                    v = rf.get(qn("w:" + attr))
+                    if v:
+                        fonts.add(v)
+        pstyle = ppr.find(qn("w:pStyle"))
+        if pstyle is not None and context and pstyle.get(qn("w:val")) in context.style_fonts:
+            f = context.style_fonts[pstyle.get(qn("w:val"))][0]
+            if f:
+                fonts.add(f)
+    return any(f in CODE_FONTS or any(k in f.lower() for k in ("mono", "courier", "consol", "menlo", "monaco", "fira", "jetbrains", "cascadia", "liberation mono", "dejavu sans mono", "source code")) for f in fonts)
+
+
+def _shaded(p):
+    for el in [p] + list(p.iter()):
+        if el.tag == qn("w:shd"):
+            fill = el.get(qn("w:fill"))
+            if fill and fill.lower() not in ("auto", "clear", "none", "transparent", "ffffff", "000000"):
+                return True
+    return False
+
+
+def _bordered(p):
     ppr = p.find(qn("w:pPr"))
     if ppr is None:
         return False
-    pstyle = ppr.find(qn("w:pStyle"))
-    if pstyle is not None and pstyle.get(qn("w:val")) == "CodeBlock":
-        return True
-    shd = ppr.find(qn("w:shd"))
-    fill = shd.get(qn("w:fill")) if shd is not None else None
-    if fill in {None, "auto", "clear", "none", "transparent",
-                "ffffff", "FFFFFF", "000000"}:
+    for name in ("w:pBdr",):
+        if ppr.find(qn(name)) is not None:
+            return True
+    return False
+
+
+def _leading_whitespace(p, text=None):
+    text = _para_text(p) if text is None else text
+    stripped = text.lstrip(" \t")
+    return len(text) != len(stripped) and bool(stripped)
+
+
+_CODE_START = re.compile(
+    r"""^\s*(
+        def\s+\w+\s*\(|class\s+\w+\s*[(:{]?|import\s+[\w.*{]|from\s+[\w.]+\s+import\b|
+        elif\b.*:\s*$|else\s*:|else\s*\{|\}\s*else\b|try\s*[:{]|except\b.*:\s*$|finally\s*[:{]|
+        if\s*\(|if\s+.+:\s*$|for\s*\(|for\s+[\w,() ]+\s+in\s+.+:\s*$|while\s*\(|while\s+.+:\s*$|
+        with\s+.+:\s*$|return\b\s*[\w(\[{'"\-]|return\s*;?\s*$|raise\s+\w|assert\s+\w|yield\b|lambda\b|
+        pass\s*$|break\s*;?\s*$|continue\s*;?\s*$|
+        @\w+|\#include\b|\#define\b|function\s*\w*\s*\(|(const|let|var)\s+\w+\s*=|
+        (public|private|protected|static)\s+[\w<]|
+        (select|insert\s+into|update|delete\s+from|create\s+(table|index)|alter\s+table|drop\s+table)\b.*(\bfrom\b|\binto\b|\bset\b|\btable\b|\bindex\b)|
+        (echo|cd|git|npm|pip3?|sudo|apt(-get)?|mkdir|chmod|export|python3?)\s+[-\w./~$]|
+        (print|printf|console\.log|System\.out\.println?)\s*\(|
+        [\w.\[\]'"]+\s*(=|\+=|-=|\*=|/=)(?!=)\s*\S|
+        [\w.]+\([^()]*\)\s*;?\s*(\#.*|//.*)?$|
+        [{}\[\]]\s*[;,]?\s*$|\)\s*[;{:]?\s*$
+    )""", re.X | re.I)
+_KEYWORD_START = re.compile(
+    r"^\s*(def\s+\w+\s*\(|class\s+\w+|import\s+[\w.*{]|from\s+[\w.]+\s+import\b|elif\b.*:\s*$|else\s*:|"
+    r"try\s*:|except\b.*:\s*$|finally\s*:|with\s+.+:\s*$|raise\s+\w|assert\s+\w|pass\s*$|break\s*;?\s*$|"
+    r"continue\s*;?\s*$|@\w+\s*$|\#include\b|function\s*\w*\s*\()", re.I)
+_COMMENT_START = re.compile(r"^\s*(\#|//|--\s|/\*|\*\s|<!--)\s*\S")
+_LIST_PREFIX = re.compile(r"^\s*(\d+[.)]|[A-Za-z][.)]|[\u25cf\u25cb\u2022\u25aa\u25a0\u2013\-*])\s+[A-Za-z(]")
+_CODE_PUNCT = re.compile(r"[={}\[\];]|->|=>|\w\(|::|\+\+|&&|\|\|")
+_PLAIN_WORD = re.compile(r"^[^\W\d_]{2,}[.,:;!?]?$")
+
+
+def _sentence_like(text):
+    """True for a line shaped like a sentence: several plain words and no code punctuation."""
+    s = text.strip()
+    tokens = s.split()
+    if len(tokens) < 4 or _KEYWORD_START.match(s):
         return False
-    fonts = set()
-    for run in p.findall(qn("w:r")):
-        rpr = run.find(qn("w:rPr"))
-        if rpr is None:
+    if s.endswith(":") and re.match(r"(for|while|if|elif|with|except)\b", s):
+        return False                     # `for item in items:` is a statement (prose capitalises: "If ...")
+    plain = sum(1 for t in tokens if _PLAIN_WORD.match(t))
+    return plain / len(tokens) >= 0.6 and not _CODE_PUNCT.search(s)
+
+
+_SQL_START = re.compile(
+    r"^\s*(SELECT\b|FROM\s+\w|WHERE\s+\w|JOIN\s+\w|(LEFT|RIGHT|INNER|OUTER)\s+JOIN\b|GROUP\s+BY\b|"
+    r"ORDER\s+BY\b|HAVING\s+\w|INSERT\s+INTO\b|UPDATE\s+\w+\s+SET\b|DELETE\s+FROM\b|"
+    r"CREATE\s+(TABLE|INDEX|VIEW|DATABASE)\b|ALTER\s+TABLE\b|DROP\s+(TABLE|INDEX|VIEW)\b|VALUES\s*\()")
+_MARKUP_LINE = re.compile(r"^\s*(<[!?/]?[A-Za-z][^<>]*>.*|<[!?/]?[A-Za-z][^<>]*)$")
+_SHELL_PROMPT = re.compile(r"^\s*(\$\s+[a-z./~]|>>>\s+\S|\.\.\.\s+\S)")
+_WEAK_SQL = re.compile(r"^\s*(FROM|WHERE|JOIN|HAVING|VALUES)\b")
+_SHELL_CMD = re.compile(
+    r"^\s*(pip3?|npm|npx|yarn|git|sudo|cd|ls|mkdir|rm|cp|mv|cat|echo|python3?|java|javac|node|docker|"
+    r"apt(-get)?|brew|cargo|curl|wget|chmod|export|source|make|gcc|dotnet)\s+[-./~$\w]\S*")
+_CONFIG_KEY = re.compile(r"^\s*(-\s+)?[a-z_][\w.-]*\s*:(\s+\S.{0,40})?$")
+
+
+_CLOSER_ONLY = re.compile(r"^[\]\)\}]+[;,]?$")
+
+
+def _line_content(s):
+    s = s.strip()
+    if _CLOSER_ONLY.match(s):
+        return 0.7
+    if _SQL_START.match(s):
+        weak = _WEAK_SQL.match(s)
+        if not weak or ((len(s.split()) <= 4 or re.search(r"[=.(,;<>]", s)) and "?" not in s
+                        and not (s.endswith(".") and len(s.split()) > 4)):
+            return 0.75
+    if _MARKUP_LINE.match(s):
+        return 0.75
+    if _SHELL_PROMPT.match(s):
+        return 0.8
+    if _SHELL_CMD.match(s) and not s.endswith("."):
+        return 0.7
+    if _CONFIG_KEY.match(s) and len(s.split()) <= 4:
+        return 0.45
+    return None
+
+
+def _content_score(text):
+    """Average line evidence for a paragraph that holds several lines (Shift+Enter)."""
+    lines = [ln for ln in text.split("\n") if ln.strip()]
+    if len(lines) > 1:
+        return sum(_content_score_line(ln) for ln in lines) / len(lines)
+    return _content_score_line(text)
+
+
+def _content_score_line(text):
+    """0..1 evidence that a line is code, language neutral: statement shapes (keyword + the
+    punctuation that goes with it, assignments, calls, braces, comment markers) against the shape of
+    a sentence (several plain words, no code punctuation, a list marker or a capitalised sentence)."""
+    s = text.strip()
+    if not s:
+        return 0.0
+    tokens = s.split()
+    sentence_like = _sentence_like(s)
+    if _COMMENT_START.match(s):
+        return 0.7                           # comment text is prose but the marker is code
+    shaped = _line_content(s)
+    if shaped is not None and not (s.endswith(".") and len(tokens) > 6):
+        return shaped
+    score = 0.0
+    if _CODE_START.match(s):
+        score += 0.55
+        if not sentence_like:
+            score += 0.15
+    if s[-1] in "{;" or s.endswith(("});", "};", ");", "=>", ") {")):
+        score += 0.25
+    if s[-1] == ":" and len(tokens) <= 8 and not sentence_like:
+        score += 0.15
+    if _CODE_PUNCT.search(s) and not sentence_like:
+        score += min(0.25, 0.08 * len(_CODE_PUNCT.findall(s)))
+    symbols = sum(1 for ch in s if not ch.isalnum() and not ch.isspace())
+    score += min(0.15, symbols / max(1, len(s)))
+    if sentence_like:
+        score *= 0.25
+    if _LIST_PREFIX.match(s) and score < 0.6:
+        score *= 0.5
+    return max(0.0, min(1.0, score))
+
+
+def _is_noise_paragraph(text, context):
+    """A pasted running header: the same non-code sentence repeated three or more times. A repeated
+    one-word code line such as `pass` or `}` is code, never noise."""
+    stripped = text.strip()
+    if not stripped:
+        return False
+    if context.repeated.get(stripped, 0) < 3:
+        return False
+    words = stripped.split()
+    if len(words) < 2 or _CODE_START.match(stripped) or _COMMENT_START.match(stripped):
+        return False
+    return _content_score(stripped) < 0.3
+
+
+_NOISE_FIELD = re.compile(r"\b(PAGE|NUMPAGES|SECTIONPAGES|NUMWORDS)\b")
+
+
+def _is_superscript_run(run):
+    rpr = run.find(qn("w:rPr"))
+    va = rpr.find(qn("w:vertAlign")) if rpr is not None else None
+    return va is not None and va.get(qn("w:val")) == "superscript"
+
+
+def _noise_elements(p):
+    """Set of elements (held by reference: lxml proxies can be recycled, so id() is not safe) whose text is page furniture rather than content: superscript runs (footnote and
+    reference marks), footnote/endnote references, and the result of PAGE/NUMPAGES fields."""
+    skip = set()
+    for run in p.iter(qn("w:r")):
+        if _is_superscript_run(run) or run.find(qn("w:footnoteReference")) is not None \
+                or run.find(qn("w:endnoteReference")) is not None:
+            skip.update(run.iter())
+    for fld in p.iter(qn("w:fldSimple")):
+        if _NOISE_FIELD.search(fld.get(qn("w:instr")) or ""):
+            skip.update(fld.iter())
+    stack = []                                   # complex fields: begin ... instrText ... separate ... end
+    for el in p.iter(qn("w:fldChar"), qn("w:instrText"), qn("w:t")):
+        if el.tag == qn("w:fldChar"):
+            kind = el.get(qn("w:fldCharType"))
+            if kind == "begin":
+                stack.append({"instr": "", "noise": False})
+            elif kind == "separate" and stack:
+                stack[-1]["noise"] = bool(_NOISE_FIELD.search(stack[-1]["instr"]))
+            elif kind == "end" and stack:
+                stack.pop()
+        elif el.tag == qn("w:instrText") and stack:
+            stack[-1]["instr"] += el.text or ""
+        elif any(f["noise"] for f in stack):
+            skip.add(el)
+    return skip
+
+
+def _has_noise_ref(p):
+    """True when the paragraph holds a footnote/endnote reference, a superscript run or a page field."""
+    if p.find(".//" + qn("w:footnoteReference")) is not None or p.find(".//" + qn("w:endnoteReference")) is not None:
+        return True
+    return any(_is_superscript_run(r) for r in p.iter(qn("w:r"))) or bool(
+        [i for i in p.iter(qn("w:instrText")) if i.text and _NOISE_FIELD.search(i.text)]
+        or [f for f in p.iter(qn("w:fldSimple")) if _NOISE_FIELD.search(f.get(qn("w:instr")) or "")])
+
+
+class _DetectContext:
+    def __init__(self):
+        self.body_font_size = None
+        self.body_color = None
+        self.body_spacing = None
+        self.repeated = {}
+        self.style_fonts = {}
+        self.style_names = {}
+        self.manual_code = set()
+        self.manual_not_code = set()
+        self.learned_colors = set()
+        self.learned_size = None
+        # per-paragraph neighbour signals filled during scoring
+        self.neighbor_props = {}
+        self.para_text_cache = {}
+
+
+def _build_detect_context(data, body):
+    ctx = _DetectContext()
+    children = list(body)
+    size_counts = {}
+    color_counts = {}
+    spacing = []
+    repeated = {}
+    try:
+        if STYLES_PART in data:
+            sroot = etree.fromstring(data[STYLES_PART])
+            ctx.style_fonts = read_style_fonts(data, sroot)
+            for st in sroot.iter(qn("w:style")):
+                sid = st.get(qn("w:styleId"))
+                nm = st.find(qn("w:name"))
+                if sid:
+                    ctx.style_names[sid] = (nm.get(qn("w:val")) if nm is not None else sid)
+    except Exception:
+        pass
+    for p in children:
+        if p.tag != qn("w:p"):
             continue
-        rfonts = rpr.find(qn("w:rFonts"))
-        if rfonts is not None:
-            for attr in ("ascii", "hAnsi", "cs"):
-                value = rfonts.get(qn("w:" + attr))
-                if value:
-                    fonts.add(value)
-    return bool(fonts & CODE_FONTS)
+        text = _para_text(p, ctx.para_text_cache)
+        if text.strip():
+            repeated[text.strip()] = repeated.get(text.strip(), 0) + 1
+        sz = _para_size(p)
+        n = max(1, len(text))
+        if sz is not None:
+            size_counts[sz] = size_counts.get(sz, 0) + n
+        col = _para_color(p)
+        if col:
+            color_counts[col] = color_counts.get(col, 0) + n
+        ppr = p.find(qn("w:pPr"))
+        if ppr is not None:
+            sp = ppr.find(qn("w:spacing"))
+            if sp is not None and sp.get(qn("w:before")):
+                try:
+                    spacing.append(int(sp.get(qn("w:before"))))
+                except ValueError:
+                    pass
+    if size_counts:
+        ctx.body_font_size = max(size_counts, key=size_counts.get)
+    if color_counts:
+        ctx.body_color = max(color_counts, key=color_counts.get)
+    if spacing:
+        spacing.sort()
+        ctx.body_spacing = spacing[len(spacing) // 2]
+    ctx.repeated = repeated
+    ctx.manual_code = set(_MANUAL_CODE)
+    ctx.manual_not_code = set(_MANUAL_NOT_CODE)
+    return ctx
+
+
+def _code_score(p, context):
+    """8.4: 0..1 score for a single paragraph. 1.0 certain for CodeBlock or shaded+monospace."""
+    if p.tag != qn("w:p"):
+        return 0.0
+    ppr = p.find(qn("w:pPr"))
+    pstyle_val = None
+    if ppr is not None:
+        ps = ppr.find(qn("w:pStyle"))
+        pstyle_val = ps.get(qn("w:val")) if ps is not None else None
+    if pstyle_val == "CodeBlock":
+        return 1.0
+    text = _para_text(p, context.para_text_cache if context is not None else None)
+    if not text.strip():
+        return 0.0
+    mono = _monospace(p, context)
+    shaded = _shaded(p)
+    if shaded and mono:
+        return 1.0
+    score = 0.0
+    w = DETECTION_WEIGHTS
+    content = _content_score(text)
+    score += w["content"] * content
+    if mono:
+        score += w["monospace"]
+    # size smaller than body (hint only, no fixed point values)
+    sz = _para_size(p)
+    if sz is not None and context.body_font_size and sz <= context.body_font_size - 2:
+        score += w["size_smaller"]
+    # colour (relative to the document's own body colour, no palette): several distinct non-body colours
+    # inside one short paragraph is what syntax colouring looks like; neighbours sharing them confirm it
+    own = {c for c in _para_colors(p) if c != context.body_color}
+    if len(own) >= 2:
+        score += w["color"]
+    elif len(own) == 1:
+        score += w["color"] * 0.3
+    if len(context.neighbor_props.get(id(p), {}).get("colors", set())) >= 3 and own:
+        score += w["color"] * 0.3
+    # style name hints
+    style_name = ""
+    if pstyle_val:
+        style_name = (context.style_names.get(pstyle_val, pstyle_val) or "").lower()
+    if any(h in style_name for h in CODE_STYLE_HINTS) or (pstyle_val and any(h in pstyle_val.lower() for h in CODE_STYLE_HINTS)):
+        score += w["style"]
+    if shaded:
+        score += w["shading"]
+    if _bordered(p):
+        score += w["border"]
+    # tight spacing relative to body spacing
+    ppr2 = p.find(qn("w:pPr"))
+    if ppr2 is not None and context.body_spacing:
+        sp = ppr2.find(qn("w:spacing"))
+        if sp is not None and sp.get(qn("w:line")) is not None:
+            try:
+                if int(sp.get(qn("w:line"))) <= context.body_spacing:
+                    score += w["tight_spacing"]
+            except ValueError:
+                pass
+    # leading whitespace differs from body
+    if _leading_whitespace(p, text):
+        score += w["leading_whitespace"]
+    # neighbour consistency (size/spacing/colour) - consistency counts more
+    if context.neighbor_props.get(id(p), {}).get("consistent"):
+        score += w["consistency"]
+    # inline code NOT a block: monospace under 50% of a prose paragraph
+    if mono and content < 0.2 and not shaded and pstyle_val != "CodeBlock":
+        total_len = len(text)
+        mono_len = 0
+        for r in p.findall(qn("w:r")):
+            rpr = r.find(qn("w:rPr"))
+            rf = rpr.find(qn("w:rFonts")) if rpr is not None else None
+            if rf is not None:
+                v = rf.get(qn("w:ascii")) or rf.get(qn("w:hAnsi")) or ""
+                if v in CODE_FONTS or "mono" in v.lower() or "courier" in v.lower():
+                    mono_len += len("".join(t.text or "" for t in r.findall(qn("w:t"))))
+        if total_len and mono_len / total_len < 0.5 and content < 0.2:
+            score = min(score, DETECTION_THRESHOLD - 0.01)
+    # numbered/bulleted prose list is not code
+    if ppr2 is not None and ppr2.find(qn("w:numPr")) is not None and content < 0.25:
+        score = min(score, DETECTION_THRESHOLD - 0.01)
+    # manual session controls on top
+    if p in context.manual_code:
+        return 1.0
+    if p in context.manual_not_code:
+        return 0.0
+    return max(0.0, min(1.0, score))
+
+
+def _look_alike(a, b, body_size):
+    """Same run size and paragraph style, and that size sits below the document body size (or both are
+    set in a fixed-pitch font)."""
+    sa, sb = _para_size(a), _para_size(b)
+    if sa is None or sa != sb:
+        return False
+    def style(p):
+        ppr = p.find(qn("w:pPr"))
+        ps = ppr.find(qn("w:pStyle")) if ppr is not None else None
+        return ps.get(qn("w:val")) if ps is not None else None
+    if style(a) != style(b):
+        return False
+    return bool(body_size and sa <= body_size - 2)
+
+
+def _is_code_paragraph(p, context=None):
+    """A code block is marked with the CodeBlock style, shaded+monospace, or scores
+    at/above DETECTION_THRESHOLD. (8.4 replaces the single rule with _code_score.)"""
+    if context is None:
+        # minimal standalone context
+        context = _DetectContext()
+    return _code_score(p, context) >= DETECTION_THRESHOLD
+
+
+def detect_code_block_ranges(data, context=None, manual_code=(), manual_not_code=(), root=None):
+    """8.4: group scored members into (start,count) blocks; bridge one empty/noise gap;
+    drop noise; return (ranges, noise_indexes, member_indexes, scores).
+    `root` is an already parsed document.xml (saves a second parse)."""
+    if root is None:
+        root = etree.fromstring(data["word/document.xml"])
+    body = root.find(qn("w:body"))
+    children = list(body)
+    ctx = context or _build_detect_context(data, children)
+    # index-based marks (body child positions) survive re-parsing, unlike element marks
+    ctx.manual_code = set(ctx.manual_code) | {children[i] for i in manual_code if 0 <= i < len(children)}
+    ctx.manual_not_code = set(ctx.manual_not_code) | {children[i] for i in manual_not_code if 0 <= i < len(children)}
+    paras = [(i, ch) for i, ch in enumerate(children) if ch.tag == qn("w:p")]
+    # neighbour consistency: collect per-paragraph props
+    for k, (i, p) in enumerate(paras):
+        props = {}
+        colors = set()
+        szs = []
+        sp = []
+        for j in range(max(0, k - 1), min(len(paras), k + 2)):
+            c = _para_color(paras[j][1])
+            if c:
+                colors.add(c)
+            s = _para_size(paras[j][1])
+            if s is not None:
+                szs.append(s)
+        props["colors"] = colors
+        props["consistent"] = (len(szs) >= 2 and len(set(szs)) == 1 and len(colors) <= 1)
+        ctx.neighbor_props[id(p)] = props
+    scores = {}
+    noise = set()
+    members = set()
+    noise_before = set()
+    for k, (i, p) in enumerate(paras):
+        text = _para_text(p, ctx.para_text_cache)
+        if _is_noise_paragraph(text, ctx):
+            noise.add(i)
+            continue
+        scores[i] = _code_score(p, ctx)
+    # A paragraph that looks like its strong code neighbour (same size and style, e.g. `pass`, `}` or a
+    # line of program output) is part of that block even though its own text says little.
+    para_at = dict(paras)
+    order = [i for i, _ in paras if i in scores]
+    strong = {i for i in order if scores[i] >= STRONG_CODE}
+    body_size = ctx.body_font_size
+    for pos, i in enumerate(order):
+        if scores[i] >= DETECTION_THRESHOLD or not _para_text(para_at[i], ctx.para_text_cache).strip() or para_at[i] in ctx.manual_not_code:
+            continue
+        for step in (-1, 1):
+            q = pos + step
+            hops = 0
+            while 0 <= q < len(order) and hops < 3 and not _para_text(para_at[order[q]], ctx.para_text_cache).strip():
+                q += step; hops += 1
+            if not (0 <= q < len(order)) or order[q] not in strong:
+                continue
+            a, b = para_at[i], para_at[order[q]]
+            if _look_alike(a, b, body_size) and not _sentence_like(_para_text(a, ctx.para_text_cache)):
+                scores[i] = min(1.0, scores[i] + DETECTION_WEIGHTS["neighbour_code"])
+                break
+    for i, sc in scores.items():
+        if sc >= DETECTION_THRESHOLD:
+            members.add(i)
+    # empty para with large spacing before immediately before a noise para
+    for k, (i, p) in enumerate(paras):
+        if i in noise:
+            # previous sibling empty with big spaceBefore
+            if k > 0:
+                prev_i, prev = paras[k - 1]
+                if not _para_text(prev, ctx.para_text_cache).strip():
+                    ppr = prev.find(qn("w:pPr"))
+                    big = False
+                    if ppr is not None:
+                        sp = ppr.find(qn("w:spacing"))
+                        if sp is not None and sp.get(qn("w:before")):
+                            try:
+                                big = int(sp.get(qn("w:before"))) >= 400
+                            except ValueError:
+                                big = False
+                    if big:
+                        noise_before.add(prev_i)
+    noise |= noise_before
+    # build blocks over body indices, bridging one gap (empty or noise)
+    idxs = sorted(members)
+    blocks = []  # (start, end_exclusive, extra_noise_set)
+    i = 0
+    while i < len(idxs):
+        start = idxs[i]
+        end = idxs[i] + 1
+        extra = set()
+        j = i
+        while j + 1 < len(idxs):
+            nxt = idxs[j + 1]
+            gap = nxt - end
+            if gap == 0:
+                end = nxt + 1; j += 1; continue
+            if 1 <= gap <= 3:
+                between = list(range(end, nxt))
+
+                def _blank(k):
+                    return (k not in members and k < len(children) and children[k].tag == qn("w:p")
+                            and not _para_text(children[k], ctx.para_text_cache).strip())
+                # a listing interrupted by pasted page noise (empty spacer + running header) stays one block
+                if all(k in noise or _blank(k) for k in between) and (gap == 1 or any(k in noise for k in between)):
+                    extra.update(between)
+                    end = nxt + 1; j += 1; continue
+            break
+        blocks.append((start, end, extra))
+        i = j + 1
+    ranges = []
+    noise_indexes = sorted(noise)
+    for start, end, extra in blocks:
+        incl = set(range(start, end))
+        incl |= (extra & noise)
+        ranges.append((start, len(incl), sorted(incl)))
+    return ranges, noise_indexes, sorted(members), scores
 
 
 def detect_code_blocks(data):
-    """Return the indexes of paragraphs belonging to an inserted code block."""
-    root = etree.fromstring(data["word/document.xml"])
-    body = root.find(qn("w:body"))
-    found = set()
-    for i, p in enumerate(body):
-        if _is_code_paragraph(p):
-            found.add(i)
-    return found
+    """Return the indexes of paragraphs belonging to a code block (8.4 keeps index-set API)."""
+    ranges, noise, members, _ = detect_code_block_ranges(data)
+    return set(members)
+
+
+# 8.4 manual session controls
+# Marks hold the element itself (strongly, so its identity cannot be recycled by another
+# document). They are session-only; the GUI uses the index-based parameters instead.
+_MANUAL_CODE = set()
+_MANUAL_NOT_CODE = set()
+
+
+def clear_manual_marks():
+    """Forget every element-based manual mark (the GUI switches documents or finishes an edit)."""
+    _MANUAL_CODE.clear()
+    _MANUAL_NOT_CODE.clear()
+
+
+def mark_selection_as_code(p):
+    _MANUAL_CODE.add(p)
+    _MANUAL_NOT_CODE.discard(p)
+
+
+def mark_selection_not_code(p):
+    _MANUAL_NOT_CODE.add(p)
+    _MANUAL_CODE.discard(p)
 
 
 def read_heading_styles(data):
@@ -577,9 +1188,14 @@ def _is_true_legal_abstract(abstract):
             return False
         if lvl.find(qn("w:lvlText")).get(qn("w:val")) != _lvl_text("legal", ilvl + 1):
             return False
-    for lvl in abstract.findall(qn("w:lvl")):
+    # Levels 1-8 carry w:isLgl. Level 0 is never numbered "legally" (it has no parent level), so a
+    # list without it at level 0 is still legal. OOXML booleans: bare <w:isLgl/> means true; only an
+    # explicit 0/false/off turns it off.
+    for ilvl, lvl in levels.items():
+        if ilvl == 0:
+            continue
         isgl = lvl.find(qn("w:isLgl"))
-        if isgl is None or isgl.get(qn("w:val")) != "1":
+        if isgl is None or isgl.get(qn("w:val"), "true").lower() in ("0", "false", "off"):
             return False
     return True
 
@@ -620,9 +1236,9 @@ def ensure_numbering(data, fmt, level, start=1, restart=False):
                 and lvl_text.get(qn("w:val")) == _lvl_text(fmt, level + 1)):
             if fmt == "legal":
                 # 7.1: legal reuses a list only when it is a true multilevel legal list
-                if not _is_true_legal_abstract(chosen):
+                if not _is_true_legal_abstract(candidate):
                     continue
-            elif any(lvl.find(qn("w:isLgl")) is not None for lvl in chosen.findall(qn("w:lvl"))):
+            elif any(lvl.find(qn("w:isLgl")) is not None for lvl in candidate.findall(qn("w:lvl"))):
                 # 7.1: a plain format never reuses a legal (isLgl-marked) abstract
                 continue
             abstract = candidate
@@ -790,7 +1406,8 @@ def structured_paragraph(text, style=None, num_id=None, level=0,
     if style:
         etree.SubElement(ppr, qn("w:pStyle")).set(qn("w:val"), style)
     if num_id is not None:
-        numpr = etree.SubElement(ppr, qn("w:numPr"))
+        numpr = etree.Element(qn("w:numPr"))
+        _insert_in_ppr_order(ppr, numpr)
         etree.SubElement(numpr, qn("w:ilvl")).set(qn("w:val"), str(level))
         etree.SubElement(numpr, qn("w:numId")).set(qn("w:val"), str(num_id))
     p.append(make_text_run(text, font, size, bold, color))
@@ -860,8 +1477,12 @@ def read_paragraph_info(data, body, index):
             "level": level, "format": fmt}
 
 
-def read_document(path):
-    """Return (rows, para_info, code_flags) from one load and one parse."""
+def read_document(path, manual_code=(), manual_not_code=(), detection=None):
+    """Return (rows, para_info, code_flags) from one load and one parse.
+
+    code_flags comes from the document-relative detector (own blocks and foreign ones alike);
+    manual_* are body-child indexes the user marked. If `detection` is a dict it receives
+    ranges / noise / scores for the caller (Normalize needs the noise paragraphs)."""
     _, data = load(path)
     root = etree.fromstring(data["word/document.xml"])
     body = root.find(qn("w:body"))
@@ -893,10 +1514,13 @@ def read_document(path):
                         ilvl = int(node.get(qn("w:val")))
             para_info[i] = {"text": text, "image": image, "style": style,
                             "num_id": num_id, "ilvl": ilvl}
-            if _is_code_paragraph(el):
-                code_flags.add(i)
         else:
             rows.append((i, "<%s>" % etree.QName(el).localname, False))
+    ranges, noise, members, scores = detect_code_block_ranges(
+        data, manual_code=manual_code, manual_not_code=manual_not_code, root=root)
+    code_flags = set(members)
+    if detection is not None:
+        detection.update(ranges=ranges, noise=set(noise), scores=scores)
     return rows, para_info, code_flags
 
 
@@ -964,13 +1588,30 @@ def insert_code(docx_path, code, after_index, out=None, theme="Editor (Geany-lik
     return len(lines), backup_path
 
 
+def table_code_text(data, index):
+    """Text of a one-column table (Word's "code box": a 1x1 table holding the listing) as code lines,
+    or None when body[index] is not such a table. Read-only: tables are never rewritten."""
+    root = etree.fromstring(data["word/document.xml"])
+    body = root.find(qn("w:body"))
+    if body is None or not 0 <= index < len(body) or body[index].tag != qn("w:tbl"):
+        return None
+    lines = []
+    for row in body[index].findall(qn("w:tr")):
+        cells = row.findall(qn("w:tc"))
+        if len(cells) != 1:
+            return None
+        for para in cells[0].iter(qn("w:p")):
+            lines.append(paragraph_lines_text(para))
+    return "\n".join(lines) if any(ln.strip() for ln in lines) else None
+
+
 def code_block_text(data, start, count):
     """Return an inserted code block as plain text for editing."""
     root = etree.fromstring(data["word/document.xml"])
     body = root.find(qn("w:body"))
     if body is None or count < 1 or not 0 <= start < len(body) or start + count > len(body):
         raise ValueError("Code block range is out of bounds")
-    return "\n".join(paragraph_text(body[start + i]) for i in range(count))
+    return "\n".join(paragraph_lines_text(body[start + i]) for i in range(count))
 
 
 def replace_code_block(docx_path, start, count, code, out=None,
@@ -1137,7 +1778,8 @@ def edit_paragraph(docx_path, index, text=None, style=None, numbering=None,
         num_id = "0"
         use_level = 0
     if num_id is not None:
-        numpr = etree.SubElement(ppr, qn("w:numPr"))
+        numpr = etree.Element(qn("w:numPr"))
+        _insert_in_ppr_order(ppr, numpr)
         etree.SubElement(numpr, qn("w:ilvl")).set(qn("w:val"), str(use_level))
         etree.SubElement(numpr, qn("w:numId")).set(qn("w:val"), str(num_id))
 
@@ -1225,6 +1867,26 @@ def _update_run_rpr(rpr, font=None, size=20, bold=False, color=None, italic=Fals
     szcs.set(qn("w:val"), str(size))
 
 
+_PPR_ORDER = ("pStyle", "keepNext", "keepLines", "pageBreakBefore", "framePr", "widowControl", "numPr",
+              "suppressLineNumbers", "pBdr", "shd", "tabs", "suppressAutoHyphens", "kinsoku", "wordWrap",
+              "overflowPunct", "topLinePunct", "autoSpaceDE", "autoSpaceDN", "bidi", "adjustRightInd",
+              "snapToGrid", "spacing", "ind", "contextualSpacing", "mirrorIndents", "suppressOverlap", "jc",
+              "textDirection", "textAlignment", "textboxTightWrap", "outlineLvl", "divId", "cnfStyle", "rPr",
+              "sectPr", "pPrChange")
+
+
+def _insert_in_ppr_order(ppr, element):
+    """Insert a child of w:pPr where the schema wants it (Word can reject out-of-order children)."""
+    name = etree.QName(element).localname
+    rank = _PPR_ORDER.index(name) if name in _PPR_ORDER else len(_PPR_ORDER)
+    for position, child in enumerate(ppr):
+        other = etree.QName(child).localname
+        if (_PPR_ORDER.index(other) if other in _PPR_ORDER else len(_PPR_ORDER)) > rank:
+            ppr.insert(position, element)
+            return
+    ppr.append(element)
+
+
 def _set_num_pr(p, num_id, ilvl=0):
     ppr = p.find(qn("w:pPr"))
     if ppr is None:
@@ -1232,7 +1894,8 @@ def _set_num_pr(p, num_id, ilvl=0):
         p.insert(0, ppr)
     numpr = ppr.find(qn("w:numPr"))
     if numpr is None:
-        numpr = etree.SubElement(ppr, qn("w:numPr"))
+        numpr = etree.Element(qn("w:numPr"))
+        _insert_in_ppr_order(ppr, numpr)
     ilvl_node = numpr.find(qn("w:ilvl"))
     if ilvl_node is None:
         ilvl_node = etree.Element(qn("w:ilvl"))
@@ -1341,7 +2004,8 @@ def set_paragraph_numbering(docx_path, index, num_id, ilvl=0, out=None, backup=T
         p.insert(0, ppr)
     numpr = ppr.find(qn("w:numPr"))
     if numpr is None:
-        numpr = etree.SubElement(ppr, qn("w:numPr"))
+        numpr = etree.Element(qn("w:numPr"))
+        _insert_in_ppr_order(ppr, numpr)
     ilvl_node = numpr.find(qn("w:ilvl"))
     if ilvl_node is None:
         ilvl_node = etree.Element(qn("w:ilvl"))
@@ -1437,7 +2101,8 @@ def table_edit_paragraph(docx_path, location, text=None, style=None,
         num_id = ensure_numbering(data, numbering, level)
     else:
         num_id = "0"
-    numpr = etree.SubElement(ppr, qn("w:numPr"))
+    numpr = etree.Element(qn("w:numPr"))
+    _insert_in_ppr_order(ppr, numpr)
     etree.SubElement(numpr, qn("w:ilvl")).set(qn("w:val"), str(level))
     etree.SubElement(numpr, qn("w:numId")).set(qn("w:val"), str(num_id))
 

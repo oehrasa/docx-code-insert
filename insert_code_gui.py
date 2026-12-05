@@ -19,6 +19,8 @@ import sys
 import tempfile
 import threading
 import tkinter as tk
+
+from lxml import etree
 from tkinter import simpledialog
 from PIL import Image, ImageTk
 from pygments.token import Token
@@ -567,6 +569,11 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         self.doc_entry.bind("<Return>", self._open_document_from_entry)
         self.doc_entry.bind("<FocusOut>", self._open_document_from_entry)
         ttk.Button(f, text="Browse…", command=self.browse_doc).pack(side="left")
+        self.pdf_view = None
+        self.pdf_button = ttk.Button(f, text="PDF source…", command=self.open_pdf_source)
+        self.pdf_button.pack(side="left", padx=(6, 0))
+        self._tip(self.pdf_button, "Show a PDF in the preview: its code blocks become clickable, "
+                                   "double-click one to load it into the code box. The PDF is never changed.")
 
     def _build_code_frame(self, parent):
         f = ttk.LabelFrame(parent, text=" 2 · Python code — paste here or load a .py file ",
@@ -582,6 +589,9 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         self._tip(ttk.Button(bar, text="Load file…", command=self.load_code_file),
                   "Load a source file into the code box; language is detected from its extension"
                   ).pack(side="left")
+        self._tip(ttk.Button(bar, text="From PDF…", command=self.import_code_from_pdf),
+                  "Find the code blocks in a PDF and load one into the code box (PDFs are only read)"
+                  ).pack(side="left", padx=(6, 0))
         self._tip(ttk.Button(bar, text="Clear", command=self.clear_code),
                   "Empty the code box").pack(side="left", padx=6)
         self.run_btn = self._tip(ttk.Button(bar, text="Run", command=self.run_code),
@@ -630,6 +640,9 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         self.code_text.bind("<Control-f>", self._find_in_code_prompt)
         self.code_text.bind("<Control-g>", self._goto_line_prompt)
         self.code_text.bind("<<Paste>>", self._paste_code)
+        self.code_text.bind("<Button-3>", self._show_code_menu)
+        self.code_menu = tk.Menu(self.code_text, tearoff=0)
+        self.code_menu.add_command(label="Import code from PDF…", command=self.import_code_from_pdf)
         self.lang_var.trace_add("write", lambda *_: self._on_language_changed())
 
         info = ttk.Frame(f)
@@ -745,6 +758,22 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
                                    font=("TkDefaultFont", 9, "bold"))
         self.preview.tag_raise("current")
         self.preview.bind("<Button-1>", self.on_preview_click)
+        self.preview.bind("<Double-Button-1>", self._on_preview_double)
+        self.preview.bind("<Button-3>", self._show_preview_menu)
+        self.preview_menu = tk.Menu(self.preview, tearoff=0)
+        self.preview_menu.add_command(label="Mark selection as code", command=self._mark_preview_as_code)
+        self.preview_menu.add_command(label="Not code", command=self._mark_preview_not_code)
+        self.preview_menu.add_separator()
+        self.preview_menu.add_command(label="Normalize this block…", command=self.normalize_current_block)
+        self.preview_menu.add_command(label="Replace", command=self.replace_normalized_block)
+        self.preview_menu.add_separator()
+        self.preview_menu.add_command(label="Load table text into code box", command=self.load_table_as_code)
+        self.preview_menu.add_separator()
+        self.preview_menu.add_command(label="Load this PDF block into code box", command=self.edit_code_block)
+        self.preview_menu.add_command(label="Save all PDF blocks as files…", command=self.save_pdf_blocks)
+        self.preview_menu.add_command(label="Back to the Word document", command=self.close_pdf_source)
+        self._manual_code_idx = set()
+        self._manual_not_code_idx = set()
 
         self.context_var = tk.StringVar(value="No paragraph selected")
         self.context_full = ["No paragraph selected", "", ""]
@@ -893,6 +922,339 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         for column in range(6):
             f.columnconfigure(column, weight=1)
 
+    def _show_preview_menu(self, event):
+        try:
+            self.preview_menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            self.preview_menu.grab_release()
+
+    def _selected_para_index(self):
+        """Body index of the paragraph under the pointer in the preview."""
+        try:
+            line = int(self.preview.index(tk.CURRENT).split(".")[0])
+            if 1 <= line <= len(self.display_rows):
+                return self.display_rows[line - 1]
+        except Exception:
+            pass
+        return self.selected if self.selected is not None else 0
+
+    def _mark_preview(self, as_code):
+        if self.pdf_view:
+            return
+        i = self._selected_para_index()
+        keep, drop = ((self._manual_code_idx, self._manual_not_code_idx) if as_code
+                      else (self._manual_not_code_idx, self._manual_code_idx))
+        drop.discard(i)
+        keep.add(i)
+        self.refresh()                      # detection runs again with the mark applied
+        self.status.set("Paragraph #%d marked as %s (until the document changes)"
+                        % (i, "code" if as_code else "not code"))
+
+    def _mark_preview_as_code(self):
+        self._mark_preview(True)
+
+    def _mark_preview_not_code(self):
+        self._mark_preview(False)
+
+    def load_table_as_code(self):
+        """A listing kept in a one-cell table: copy its lines into the code box (the table is not edited)."""
+        idx = self.selected if self.selected is not None else self._selected_para_index()
+        try:
+            _, data = engine.load(self._current_document_path())
+            text = engine.table_code_text(data, idx)
+        except Exception as exc:
+            messagebox.showerror("Load table", str(exc))
+            return False
+        if text is None:
+            messagebox.showinfo("Load table", "Select a row that is a one-column table first.")
+            return False
+        self.code_text.delete("1.0", "end")
+        self.code_text.insert("1.0", text)
+        self.code_block_target = None
+        self._normalize_noise = []
+        try:
+            self._update_code_block_state()
+        except Exception:
+            pass
+        self.status.set("Loaded the table text into the code box (the table itself is unchanged).")
+        self._schedule_editor_refresh()
+        return True
+
+    # ------------------------------------------------------------ PDF as a source view
+
+    def open_pdf_source(self, path=None):
+        """Show a whole PDF in the preview: prose as paragraphs, every code block as a clickable block."""
+        try:
+            import pdf_code
+            pdf_code._fitz()
+        except Exception as exc:
+            messagebox.showerror("PDF source", str(exc) if "PyMuPDF" in str(exc)
+                                 else "PyMuPDF is not installed; run `pip install PyMuPDF`.\n%s" % exc)
+            return False
+        if not path:
+            path = filedialog.askopenfilename(
+                title="Choose a PDF", initialdir=self._last_code_dir,
+                filetypes=[("PDF", "*.pdf"), ("All files", "*.*")])
+        if not path:
+            return False
+        try:
+            items = pdf_code.extract_pdf_items(path)
+        except Exception as exc:
+            messagebox.showerror("PDF source", "Could not read this PDF.\n%s" % exc)
+            return False
+        if not items:
+            messagebox.showinfo("PDF source", "No text found. Scanned pages have no text to read.")
+            return False
+        rows, flags, owner = [], set(), {}
+        for item in items:
+            if item["kind"] == "code":
+                for line in item["text"].split("\n"):
+                    owner[len(rows)] = item
+                    flags.add(len(rows))
+                    rows.append((len(rows), line, False))
+            else:
+                rows.append((len(rows), item["text"], False))
+        self.pdf_view = {"path": path, "items": items, "owner": owner}
+        self.rows, self.para_info, self.code_flags = rows, {}, flags
+        self.selected = None
+        self.code_block_target = None
+        self.multi_selection.clear()
+        self.expanded_blocks.clear()
+        self._last_code_dir = os.path.dirname(path) or self._last_code_dir
+        self.rebuild_preview()
+        self.pdf_button.configure(text="Back to document", command=self.close_pdf_source)
+        n = sum(1 for i in items if i["kind"] == "code")
+        self.status.set("PDF %s: %d code block(s). Click a block, then double-click (or right-click) to load it "
+                        "into the code box. Read-only." % (os.path.basename(path), n))
+        return True
+
+    def close_pdf_source(self):
+        if not self.pdf_view:
+            return
+        # 13.x: commit mode + rows together; on refresh failure clear all preview state
+        prev_view = self.pdf_view
+        prev_rows = self.rows
+        prev_info = self.para_info
+        prev_flags = self.code_flags
+        self.pdf_view = None
+        self.pdf_button.configure(text="PDF source…", command=self.open_pdf_source)
+        self.selected = None
+        path = self.doc_var.get().strip()
+        try:
+            if path and os.path.isfile(path):
+                self.refresh()
+            else:
+                self.rows, self.para_info, self.code_flags = [], {}, set()
+                self.rebuild_preview()
+                self.status.set("Back to the document view.")
+        except Exception:
+            self.pdf_view = prev_view
+            self.rows, self.para_info, self.code_flags = prev_rows, prev_info, prev_flags
+            self.rebuild_preview()
+            raise
+
+    def _pdf_item_at(self, idx):
+        if not self.pdf_view or idx is None:
+            return None
+        return self.pdf_view["owner"].get(idx)
+
+    def _load_pdf_block(self, idx):
+        item = self._pdf_item_at(idx)
+        if item is None:
+            messagebox.showinfo("PDF source", "Click a line inside a code block first.")
+            return False
+        text = item["text"].replace("\r\n", "\n").replace("\r", "\n")
+        self.code_text.delete("1.0", "end")
+        self.code_text.insert("1.0", text)
+        if item["language"] in LANGUAGES:
+            self.lang_var.set(item["language"])
+        self.status.set("Loaded PDF block p%d-%d [%s]: %s" % (
+            item["page_start"] + 1, item["page_end"] + 1, item["language"], item["first_line"][:60]))
+        self.code_block_target = None
+        self._normalize_noise = []
+        try:
+            self._update_code_block_state()
+        except Exception:
+            pass
+        self._schedule_editor_refresh()
+        return True
+
+    def _on_preview_double(self, event):
+        if not self.pdf_view:
+            return None
+        line = int(self.preview.index("@%d,%d" % (event.x, event.y)).split(".")[0])
+        if 1 <= line <= len(self.display_rows):
+            idx = self.display_rows[line - 1]
+            if self._pdf_item_at(idx) is not None:
+                self._load_pdf_block(idx)
+                return "break"
+        return None
+
+    def save_pdf_blocks(self, folder=None):
+        """Write every code block of the PDF in view to its own file (extension from the language)."""
+        if not self.pdf_view:
+            messagebox.showinfo("Save blocks", "Open a PDF with \"PDF source…\" first.")
+            return 0
+        blocks = [i for i in self.pdf_view["items"] if i["kind"] == "code"]
+        if not blocks:
+            messagebox.showinfo("Save blocks", "This PDF has no code blocks.")
+            return 0
+        folder = folder or filedialog.askdirectory(title="Save PDF code blocks to…", initialdir=self._last_code_dir)
+        if not folder:
+            return 0
+        ext = {"python": "py", "javascript": "js", "java": "java", "c": "c", "cpp": "cpp", "sql": "sql",
+               "html": "html", "json": "json", "bash": "sh"}
+        for n, item in enumerate(blocks, 1):
+            name = "block_%02d_p%d.%s" % (n, item["page_start"] + 1, ext.get(item["language"], "txt"))
+            dest = os.path.join(folder, name)
+            k = 1
+            while os.path.exists(dest):              # never truncate an existing file
+                k += 1
+                root, dot, e = name.rpartition(".")
+                dest = os.path.join(folder, "%s_%d.%s" % (root, k, e))
+            with open(dest, "w", encoding="utf-8", newline="\n", errors="strict") as fh:
+                fh.write(item["text"].rstrip("\n") + "\n")
+        self.status.set("Saved %d block(s) to %s" % (len(blocks), folder))
+        return len(blocks)
+
+    def _detected_range(self, idx):
+        """(start, count, noise_positions) of the detected block containing body index idx."""
+        if idx is None:
+            return None
+        det = getattr(self, "_detection", None) or {}
+        for start, count, incl in det.get("ranges", []):
+            if start <= idx < start + count:
+                noise = [i for i in incl if i in det.get("noise", ())]
+                return start, count, noise
+        return None
+
+    def normalize_current_block(self):
+        """Load the selected block (found by the detector, any origin) into the code box, repaired.
+        Replace then writes it back; noise paragraphs are only dropped after a confirmation."""
+        import code_repair
+        if self.pdf_view:
+            if not self._load_pdf_block(self.selected):
+                return None
+        found = None if self.pdf_view else self._detected_range(self.selected)
+        self._normalize_noise = []
+        if found:
+            start, count, noise = found
+            source = self._current_document_path()
+            try:
+                _, data = engine.load(source)
+                text = engine.code_block_text(data, start, count)
+                noise_texts = []
+                root = etree.fromstring(data["word/document.xml"])
+                body = root.find(engine.qn("w:body"))
+                if body is not None:
+                    for i in noise:
+                        if start <= i < start + count and i < len(body):
+                            seg = engine.paragraph_lines_text(body[i]).split("\n")
+                            noise_texts.extend(seg)
+            except Exception as exc:
+                messagebox.showerror("Normalize", str(exc))
+                return None
+            self._normalize_noise = [ln.strip() for ln in noise_texts if ln.strip()]
+            self.code_block_target = (start, count)
+            self.code_source.set("Source: code block #%d" % start)
+            self._update_code_block_state()
+        else:
+            text = self.code_text.get("1.0", "end-1c")
+        language = self.lang_var.get() or "python"
+        repaired, warnings, _ = code_repair.normalize_block(text, language=language)
+        self.code_text.delete("1.0", "end")
+        self.code_text.insert("1.0", repaired)
+        self._schedule_syntax_check()
+        msg = "Normalized block." + ((" Warnings: " + "; ".join(warnings)) if warnings else "")
+        if self._normalize_noise:
+            msg += " %d possible noise line(s) found; Replace will ask before removing them." % len(self._normalize_noise)
+        self.status.set(msg)
+        return repaired, warnings, list(self._normalize_noise)
+
+    def replace_normalized_block(self):
+        """Write the normalized block back over the original (one undo step, usual backup)."""
+        if self.pdf_view:
+            messagebox.showinfo("Replace", "A PDF cannot be changed. Go back to the Word document to replace a block.")
+            return False
+        if not self.code_block_target:
+            messagebox.showinfo("Replace", "Use \"Normalize this block…\" on a block in the preview first.")
+            return False
+        noise = set(getattr(self, "_normalize_noise", []) or [])
+        if noise:
+            lines = self.code_text.get("1.0", "end-1c").split("\n")
+            hits = [ln for ln in lines if ln.strip() in noise]
+            if hits:
+                if not messagebox.askyesno(
+                        "Remove noise", "Remove %d line(s) that look like pasted page noise?\n\n%s"
+                        % (len(hits), "\n".join(h.strip()[:70] for h in hits[:5]))):
+                    return False                    # declining cancels the replace
+                # remove ONLY the occurrences shown in confirmation; keep equal lines elsewhere
+                remaining = sorted(noise)
+                out = []
+                for ln in lines:
+                    key = ln.strip()
+                    if key in remaining:
+                        remaining.remove(key)
+                        continue
+                    out.append(ln)
+                self.code_text.delete("1.0", "end")
+                self.code_text.insert("1.0", "\n".join(out))
+        self._normalize_noise = []
+        self._manual_code_idx.clear()
+        self._manual_not_code_idx.clear()
+        self.insert()
+        return True
+
+    def _show_code_menu(self, event):
+        try:
+            self.code_menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            self.code_menu.grab_release()
+
+    def import_code_from_pdf(self, path=None):
+        """Read code blocks out of a PDF and load one into the code box (read-only: PDFs are never edited)."""
+        try:
+            import pdf_code
+            pdf_code._fitz()
+        except Exception as exc:
+            messagebox.showerror("Import code from PDF", str(exc) if "PyMuPDF" in str(exc)
+                                 else "PyMuPDF is not installed; run `pip install PyMuPDF`.\n%s" % exc)
+            return
+        if not path:
+            path = filedialog.askopenfilename(
+                title="Choose a PDF with code", initialdir=self._last_code_dir,
+                filetypes=[("PDF", "*.pdf"), ("All files", "*.*")])
+        if not path:
+            return
+        try:
+            blocks = pdf_code.extract_pdf_code(path)
+        except Exception as exc:
+            messagebox.showerror("Import code from PDF", "Could not read this PDF.\n%s" % exc)
+            return
+        if not blocks:
+            messagebox.showinfo("Import code from PDF",
+                                "No code blocks detected. Scanned pages have no text to read.")
+            return
+        index = 0 if len(blocks) == 1 else self._choose_pdf_block(blocks, path)
+        if index is None:
+            return
+        block = blocks[index]
+        text = block["text"].replace("\r\n", "\n").replace("\r", "\n")      # tabs are kept
+        self.code_text.delete("1.0", "end")
+        self.code_text.insert("1.0", text)
+        if block["language"] in LANGUAGES:
+            self.lang_var.set(block["language"])
+        self._last_code_dir = os.path.dirname(path) or self._last_code_dir
+        self.status.set("Imported PDF block p%d-%d [%s]: %s" % (
+            block["page_start"] + 1, block["page_end"] + 1, block["language"], block["first_line"][:60]))
+        self._schedule_editor_refresh()
+
+    def _choose_pdf_block(self, blocks, path):
+        """Modal chooser; returns the index of the chosen block or None."""
+        dialog = PdfBlockDialog(self, blocks, os.path.basename(path))
+        self.wait_window(dialog)
+        return dialog.choice
+
     def _output_target(self):
         return self.out_var.get().strip() if self.mode_var.get() == "saveas" else None
 
@@ -990,6 +1352,9 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
                     self._open_document(path)
                     self._last_doc_dir = os.path.dirname(path)
                     messages.append("document: " + os.path.basename(path))
+                elif ext == ".pdf":
+                    self.open_pdf_source(path)
+                    messages.append("pdf: " + os.path.basename(path))
                 elif ext in EXT_LANG or ext == ".txt" or ext == "":
                     self._load_code(path)
                     messages.append("code: " + os.path.basename(path))
@@ -2317,13 +2682,23 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
     # ---------- document preview navigation ----------
 
     def refresh(self):
+        if self.pdf_view:
+            self.pdf_view = None
+            self.pdf_button.configure(text="PDF source…", command=self.open_pdf_source)
         path = self.doc_var.get().strip()
         if not path or not os.path.isfile(path):
             self.status.set("Document not found: " + path)
             return
         try:
             # 6.1: one load + one parse per GUI action
-            self.rows, self.para_info, self.code_flags = engine.read_document(path)
+            if getattr(self, "_manual_path", None) != path:
+                engine.clear_manual_marks()
+                self._manual_code_idx.clear()
+                self._manual_not_code_idx.clear()
+                self._manual_path = path
+            self._detection = {}
+            self.rows, self.para_info, self.code_flags = engine.read_document(
+                path, self._manual_code_idx, self._manual_not_code_idx, detection=self._detection)
             # NOTE: undo history is kept in memory in change order; it is never
             # rebuilt from the backups folder (and redo points stay out of it).
         except Exception as exc:
@@ -2349,11 +2724,14 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
 
     def edit_code_block(self):
         """Load an existing highlighted block into the code box for editing."""
+        if self.pdf_view:
+            return self._load_pdf_block(self.selected)
         if self.selected is None:
             messagebox.showwarning("Edit code block",
                                    "Click a line inside a code block first.")
             return
-        block = self._block_at(self.selected)
+        detected = self._detected_range(self.selected)
+        block = (detected[0], detected[1]) if detected else self._block_at(self.selected)
         if not block:
             messagebox.showwarning("Edit code block",
                                    "The selected paragraph is not part of an inserted code block.")
@@ -2755,6 +3133,9 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         return theme, self.font_var.get().strip() or default_font(), size * 2, fill
 
     def open_structured(self):
+        if self.pdf_view:
+            messagebox.showinfo("Structured text", "Structured editing of Word is unavailable while a PDF source is open.")
+            return
         doc = self._current_document_path()
         if not doc or not os.path.isfile(doc):
             messagebox.showerror("Structured text", "Choose a valid Word document first.")
@@ -2813,6 +3194,10 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         ttk.Button(top, text="Close", command=top.destroy).pack(pady=6)
 
     def insert(self):
+        if self.pdf_view:
+            messagebox.showinfo("Insert", "The preview shows a PDF (read-only). Use \"Back to the Word document\" "
+                                          "first, then choose where to insert.")
+            return
         doc = self._current_document_path()
         if not doc or not os.path.isfile(doc):
             messagebox.showerror("Insert", "Choose a valid Word document first.")
@@ -2839,6 +3224,8 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
             theme, font_name, size, fill = self._style()
             out = self._output_target()
             self._record_history(source, "replace code block" if replacing else "insert code")
+            self._manual_code_idx.clear()           # body indexes shift after an edit
+            self._manual_not_code_idx.clear()
             if replacing:
                 count, backup_path = engine.replace_code_block(
                     source, start, old_count, code, out=out, theme=theme,
@@ -3192,6 +3579,52 @@ class StructuredDialog(tk.Toplevel):
         else:
             self.parent_app.select_row(min(self.insert_at + count,
                                            len(self.parent_app.rows) - 1))
+
+
+class PdfBlockDialog(tk.Toplevel):
+    """Pick one of the code blocks found in a PDF."""
+
+    def __init__(self, parent, blocks, filename):
+        super().__init__(parent)
+        self.blocks = blocks
+        self.choice = None
+        self.title("Code in " + filename)
+        self.geometry("720x380")
+        self.transient(parent)
+        ttk.Label(self, text="%d code blocks found. Double-click or press Load to use one." % len(blocks),
+                  padding=(12, 10, 12, 4)).pack(anchor="w")
+        frame = ttk.Frame(self, padding=(12, 0))
+        frame.pack(fill="both", expand=True)
+        self.tree = ttk.Treeview(frame, columns=("pages", "language", "lines", "first"),
+                                 show="headings", height=10)
+        for col, text, width in (("pages", "Pages", 70), ("language", "Language", 90),
+                                 ("lines", "Lines", 60), ("first", "First line", 440)):
+            self.tree.heading(col, text=text)
+            self.tree.column(col, width=width, anchor="w")
+        self.tree.pack(side="left", fill="both", expand=True)
+        for i, b in enumerate(blocks):
+            pages = str(b["page_start"] + 1) if b["page_start"] == b["page_end"] else \
+                "%d-%d" % (b["page_start"] + 1, b["page_end"] + 1)
+            self.tree.insert("", "end", iid=str(i), values=(
+                pages, b["language"], len(b["text"].splitlines()), b["first_line"][:70]))
+        # the longest block is usually the one wanted
+        best = max(range(len(blocks)), key=lambda i: len(blocks[i]["text"]))
+        self.tree.selection_set(str(best))
+        self.tree.focus(str(best))
+        self.tree.bind("<Double-1>", lambda _e: self.accept())
+        self.bind("<Return>", lambda _e: self.accept())
+        self.bind("<Escape>", lambda _e: self.destroy())
+        bar = ttk.Frame(self, padding=12)
+        bar.pack(fill="x")
+        ttk.Button(bar, text="Load", command=self.accept).pack(side="left")
+        ttk.Button(bar, text="Cancel", command=self.destroy).pack(side="left", padx=8)
+        self.grab_set()
+
+    def accept(self):
+        sel = self.tree.selection()
+        if sel:
+            self.choice = int(sel[0])
+            self.destroy()
 
 
 class BackupDialog(tk.Toplevel):
