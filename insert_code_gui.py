@@ -2730,8 +2730,8 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
             messagebox.showwarning("Edit code block",
                                    "Click a line inside a code block first.")
             return
-        detected = self._detected_range(self.selected)
-        block = (detected[0], detected[1]) if detected else self._block_at(self.selected)
+        # 8.5/singular edit: contiguous single code block; do NOT bridge noise or merge next listing
+        block = self._block_at(self.selected)
         if not block:
             messagebox.showwarning("Edit code block",
                                    "The selected paragraph is not part of an inserted code block.")
@@ -2744,6 +2744,13 @@ class App(TkinterDnD.Tk if DND_AVAILABLE else tk.Tk):
         except Exception as exc:
             messagebox.showerror("Edit code block", str(exc))
             return
+        # extracted code for a programming language must be syntactically indented; preserve spaces/tabs otherwise
+        try:
+            import code_repair
+            if (self.lang_var.get() or "").lower() in ("python", "py", "python3"):
+                text, _warnings, _removed = code_repair.normalize_block(text, language="python", apply_noise_removal=False)
+        except Exception:
+            pass
         self.code_text.delete("1.0", "end")
         self.code_text.insert("1.0", text)
         self.code_source.set("Source: code block #%d" % start)
